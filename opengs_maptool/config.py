@@ -62,6 +62,16 @@ JAGGED_BORDER_OCEAN_AMPLITUDE_TICK = 1
 JAGGED_BORDER_OCEAN_AMPLITUDE_STEP = 1
 JAGGED_BORDER_OCEAN_AMPLITUDE_DIVISOR = 100
 
+# Shape of the border displacement field
+# The border between two regions is the argmin of a distance field, so it is a
+# straight line by construction. Borders are made to look hand drawn by querying
+# that field in a displaced coordinate space, using fractal (1/f) noise so that
+# every scale is represented: one bend per cell down to pixel-scale raggedness.
+JAGGED_DETAIL = 1.1             # spectral falloff: higher = smoother, softer borders
+JAGGED_VARIATION = 0.6          # 0 = every border wobbles alike, 1 = strong variety
+JAGGED_MIN_WAVELENGTH = 2.0     # px, finest feature the field may produce
+JAGGED_SEED = None              # None -> a new pattern each run, int -> reproducible
+
 # Number Series
 PROVINCE_ID_PREFIX = "PRV"
 PROVINCE_ID_START = 1

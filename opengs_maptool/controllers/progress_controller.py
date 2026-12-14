@@ -84,6 +84,8 @@ class ProgressController(QObject):
         self._phase_start_times = dict[ProgressPhaseRef, float]()
         self._phase_durations = dict[ProgressPhaseRef, float]()
         self._current_phase_description: str | None = None
+        # Whole-percent watermark for progress logging (see _update_progress)
+        self._logged_percent = -1
 
         self._log("Initialized controller")
 
@@ -203,10 +205,15 @@ class ProgressController(QObject):
         """
         self._retire_progress()
 
-    def track_iteration(self, sequence: _SizedIterable[T]) -> Iterator[T]:
+    def track_iteration(self, sequence: _SizedIterable[T],
+                        weights: _SizedIterable[float] | None = None) -> Iterator[T]:
         """
         Wraps a sized iterable (list, tuple, array, etc.) to update progress automatically item-by-item.
         Usage: see docstring of class.
+
+        Pass `weights` when the items do not cost the same: each item then advances
+        the bar by its own share, so the bar tracks work rather than item count and
+        the time-to-finish stays roughly linear. Weights are rounded to whole steps.
         """
         if self._phases:
             raise RuntimeError(
@@ -217,20 +224,31 @@ class ProgressController(QObject):
             raise TypeError("track_iteration requires a sized collection (e.g. list, tuple, array) with a len().")
 
         total_items = len(sequence)
+
+        item_steps = None
+        total_steps = total_items
+        if weights is not None:
+            item_steps = [max(1, int(round(float(w)))) for w in weights]
+            if len(item_steps) != total_items:
+                raise ValueError(
+                    f"weights must have one entry per item ({len(item_steps)} given for {total_items} items)."
+                )
+            total_steps = sum(item_steps)
+
         self._log("Tracking iteration task over %d items", total_items)
 
         # Configure the total steps for this controller instance
-        self._total_configured_steps += total_items
+        self._total_configured_steps += total_steps
         self._note_task_started()
 
         completed = 0
         try:
-            for item in sequence:
+            for position, item in enumerate(sequence):
                 yield item
-                completed += 1
+                completed += 1 if item_steps is None else item_steps[position]
                 self._update_progress(completed_steps=completed)
         finally:
-            if (completed == total_items) or self._has_started_execution:
+            if (completed == total_steps) or self._has_started_execution:
                 self._retire_progress()
         self._note_phase_completed(ProgressPhaseRef(
             _step_weight=total_items, # ignored
@@ -276,13 +294,19 @@ class ProgressController(QObject):
         if steps_increased > 0:
             self._status.completed_steps = completed_steps
             pct = self.get_progress_quotient() * 100
-            self._log(
-                "Progress updated: %d/%d steps (+%d steps, %.1f%%)",
-                completed_steps,
-                self._status.total_steps,
-                steps_increased,
-                pct,
-            )
+            # One log record per whole percent, not per step. A big map pushes
+            # tens of thousands of updates through here; the log calls were ~9%
+            # of generation time and grew the log file by hundreds of MB.
+            whole_pct = int(pct)
+            if whole_pct != self._logged_percent:
+                self._logged_percent = whole_pct
+                self._log(
+                    "Progress updated: %d/%d steps (+%d steps, %.1f%%)",
+                    completed_steps,
+                    self._status.total_steps,
+                    steps_increased,
+                    pct,
+                )
             self.task_progress_updated.emit(self.get_progress_status(), steps_increased)
 
         return steps_increased
@@ -376,4 +400,27 @@ class SubProgressController(ProgressController):
         return steps_increased
 
 
-__all__ = ["ProgressController", "SubProgressController"]
+class NullProgressController:
+    """No-op stand-in for ProgressController where nobody displays progress.
+
+    Province generation calls create_region_map once per territory and has no use
+    for its sub-progress, but passing a real controller produced ~140k log records
+    (and hundreds of MB of log) per generated map.
+    """
+
+    __slots__ = ()
+
+    def add_phase(self, step_weight: int = 0, msg: str | None = None):
+        return None
+
+    @contextmanager
+    def execute_phase(self, phase_ref=None):
+        yield self
+
+    def track_iteration(self, sequence, weights=None):
+        return iter(sequence)
+
+
+NULL_PROGRESS = NullProgressController()
+
+__all__ = ["ProgressController", "SubProgressController", "NullProgressController", "NULL_PROGRESS"]
