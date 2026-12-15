@@ -60,6 +60,7 @@ Here is a list of all the available optional properties:
 | `land_terrains`  | `object[str, array[3]]` | The colors of land terrains for the terrain image.  |
 | `naval_terrains` | `object[str, array[3]]` | The colors of naval terrains for the terrain image. |
 | `lake_terrains`  | `object[str, array[3]]` | The colors of lake terrains for the terrain image.  |
+| `jagged_style`   | `string`                | The border style used for generated borders: `fractal` (default) or `single_octave` (classic pre-0.4.1 look). |
 
 > **Note:** Optional properties may either be omitted entirely or set to `null` when no value is provided.
 

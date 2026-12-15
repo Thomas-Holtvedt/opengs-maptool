@@ -234,6 +234,46 @@ def _strength_field(h: int, w: int, cell_size: float, rng: np.random.Generator) 
     return 1.0 + amount * np.tanh(up * 0.8)
 
 
+def _build_jitter_maps(
+        amplitude_factor: float, h: int, w: int, seeds_arr: ds.JitterSeedsArray,
+    ) -> tuple[ds.JitterSeedsArray, ds.JitterSeedsArray] | tuple[None, None]:
+    """Classic (pre-0.4.1) border jitter: one smooth, low frequency noise band.
+
+    Kept for the "Classic" border style so existing maps and CK3 mod workflows
+    can reproduce their previous output. It only bends a border by a pixel or
+    two, which is why the fractal style became the default.
+    """
+    if len(seeds_arr) < 2:
+        return None, None
+
+    from scipy.ndimage import zoom as ndzoom
+
+    rng = np.random.default_rng(42)   # classic behaviour: same pattern every run
+    nn_dists, _ = cKDTree(seeds_arr).query(seeds_arr, k=2)
+    avg_dist = float(nn_dists[:, 1].mean())
+    amplitude = avg_dist * amplitude_factor
+
+    cell = max(4, int(avg_dist / config.JAGGED_SINGLE_OCTAVE_CELL_DIVISOR))
+    ch = (h + cell - 1) // cell + 1
+    cw = (w + cell - 1) // cell + 1
+    jx = ndzoom(rng.uniform(-amplitude, amplitude, (ch, cw)),
+                cell, order=1)[:h, :w].astype(np.float32)
+    jy = ndzoom(rng.uniform(-amplitude, amplitude, (ch, cw)),
+                cell, order=1)[:h, :w].astype(np.float32)
+    return jx, jy
+
+
+def _jitter_coords(
+        coords_xy: ds.JitterSeedsArray, coords_yx: ds.JitterSeedsArray,
+        jitter_x: ds.JitterSeedsArray, jitter_y: ds.JitterSeedsArray,
+    ) -> ds.JitterSeedsArray:
+    """Return a copy of coords_xy with the classic jitter added."""
+    out = coords_xy.copy()
+    out[:, 0] += jitter_x[coords_yx[:, 0], coords_yx[:, 1]]
+    out[:, 1] += jitter_y[coords_yx[:, 0], coords_yx[:, 1]]
+    return out
+
+
 class _JaggedWarp:
     """Fractal domain warp used to break Voronoi straightness.
 
@@ -366,7 +406,8 @@ def region_windows(pmap: ds.RegionPixelMap) -> dict[int, tuple[int, int, int, in
 
 def assign_regions(
         mask: ds.BooleanMaskMap, seeds: list[ds.IntCoordinate], start_index: int,
-        progress_controller: ProgressController, amplitude_factor=0.0
+        progress_controller: ProgressController, amplitude_factor=0.0,
+        jagged_style: str = config.JAGGED_STYLE_FRACTAL,
     ) -> ds.RegionPixelMap:
     """
     Assign each pixel in mask to the nearest seed, respecting boundaries.
@@ -407,8 +448,11 @@ def assign_regions(
         seeds_arr: ds.JitterSeedsArray = np.array(seeds, dtype=np.float32)
 
         warp = None
+        jitter_x = jitter_y = None
         origin_yx = (0, 0)
-        if amplitude_factor != 0.0:
+        if amplitude_factor != 0.0 and jagged_style == config.JAGGED_STYLE_SINGLE_OCTAVE:
+            jitter_x, jitter_y = _build_jitter_maps(amplitude_factor, h, w, seeds_arr)
+        elif amplitude_factor != 0.0:
             # Build the field only over the bounding box of this mask, so a
             # per-territory call costs its own pixels, not the whole map.
             window = _content_window(mask)
@@ -431,6 +475,8 @@ def assign_regions(
             query_xy = coords_xy
             if warp is not None:
                 query_xy = warp.warp(coords_xy, coords_yx, origin_yx)
+            elif jitter_x is not None:
+                query_xy = _jitter_coords(coords_xy, coords_yx, jitter_x, jitter_y)
             tree = cKDTree(seeds_arr)
             _, labels = tree.query(query_xy, k=1)
             pmap[coords_yx[:, 0], coords_yx[:, 1]] = labels + start_index
@@ -455,6 +501,8 @@ def assign_regions(
                 query_xy = coords_xy
                 if warp is not None:
                     query_xy = warp.warp(coords_xy, coords_yx, origin_yx)
+                elif jitter_x is not None:
+                    query_xy = _jitter_coords(coords_xy, coords_yx, jitter_x, jitter_y)
 
                 local_seeds = seeds_arr[seed_indices]
                 tree = cKDTree(local_seeds)
@@ -475,9 +523,9 @@ def assign_regions(
             ua = unassigned
             pmap[ua] = pmap[ny[ua], nx[ua]]
 
-    # 5. Remove enclaves created by the warp
+    # 5. Remove enclaves created by the border style
     with progress_controller.execute_phase(enclave_phase) as enclave_progress:
-        if warp is not None:
+        if warp is not None or jitter_x is not None:
             _remove_enclaves(pmap, mask, enclave_progress)
 
     return pmap
@@ -649,6 +697,7 @@ def create_region_map(
         progress_controller: ProgressController,
         density: NDArray[Any] | None = None, density_strength: float = 1.0,
         amplitude_factor=0.0,
+        jagged_style: str = config.JAGGED_STYLE_FRACTAL,
     ) -> tuple[ds.RegionPixelMap, list[ds.RegionMetadata], int]:
     """
     Unified region map creator for both provinces and territories.
@@ -717,7 +766,10 @@ def create_region_map(
             )
 
     with progress_controller.execute_phase(assign_phase) as assign_progress:
-        pmap = assign_regions(fill_mask, seeds, start_index, assign_progress, amplitude_factor=amplitude_factor)
+        pmap = assign_regions(
+            fill_mask, seeds, start_index, assign_progress,
+            amplitude_factor=amplitude_factor, jagged_style=jagged_style,
+        )
 
     with progress_controller.execute_phase(borders_phase) as borders_progress:
         build_phase = borders_progress.add_phase(step_weight=100)

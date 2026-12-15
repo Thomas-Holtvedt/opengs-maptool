@@ -6,6 +6,7 @@ if TYPE_CHECKING:
 
 from opengs_maptool.controllers.task_controller import ThreadTaskSlot, ThreadSlotOccupiedError
 from opengs_maptool.services.command_core import register_command, CommandArgSpec
+import opengs_maptool.config as config
 import opengs_maptool.logic.datastructure as ds
 from opengs_maptool.logic.export_module import (
     export_image, export_territory_definitions, export_territory_history,
@@ -145,6 +146,21 @@ def cmd_province_density_strength_set(context: ApplicationContext, factor: float
     """Sets province density strength."""
     context.project_controller.set_province_density_strength(factor)
     return CommandResponse(f"Province density strength set to {factor}.", MessageType.NORMAL)
+
+
+@register_command("border.style.set", args=[
+    CommandArgSpec(
+        "style", arg_type=str,
+        description="Border style: 'fractal' (default) or 'single_octave' (classic pre-0.4.1 look).",
+    ),
+])
+def cmd_border_style_set(context: ApplicationContext, style: str) -> CommandResponse:
+    """Sets the border style used when generating territories and provinces."""
+    if style not in config.JAGGED_STYLE_LABELS:
+        accepted = ", ".join(config.JAGGED_STYLE_LABELS)
+        return CommandResponse(f"Unknown border style '{style}'. Use one of: {accepted}.", MessageType.ERROR)
+    context.project_controller.set_jagged_style(style)
+    return CommandResponse(f"Border style set to {style}.", MessageType.NORMAL)
 
 
 @register_command("territory.jagged_land.set", args=[

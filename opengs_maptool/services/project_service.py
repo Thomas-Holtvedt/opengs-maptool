@@ -85,6 +85,10 @@ class ProjectService:
                 if settings.get("lake_terrains"):
                     project.lake_terrains = {k: tuple(v) for k, v in settings.get("lake_terrains").items()}
 
+                style = settings.get("jagged_style")
+                if style in config.JAGGED_STYLE_LABELS:
+                    project.jagged_style = style
+
             return project
 
 
@@ -136,7 +140,8 @@ class ProjectService:
                 "lake_color": project.lake_color,
                 "land_terrains": {k: list(v) for k, v in project.land_terrains.items()},
                 "naval_terrains": {k: list(v) for k, v in project.naval_terrains.items()},
-                "lake_terrains": {k: list(v) for k, v in project.lake_terrains.items()}
+                "lake_terrains": {k: list(v) for k, v in project.lake_terrains.items()},
+                "jagged_style": project.jagged_style,
             }
 
             zip.writestr("settings.json", json.dumps(settings, indent=4))

@@ -235,7 +235,8 @@ def generate_province_map(
                 series, region_type, ds.RegionLevel.PROVINCE,
                 None, # ignore sub progress as we already track loop progress
                 density=terr_density, density_strength=terr_density_strength,
-                amplitude_factor=amplitude_factor
+                amplitude_factor=amplitude_factor,
+                jagged_style=project.jagged_style,
             )
 
             # Tag each province with its parent territory, and move the centroids

@@ -67,6 +67,19 @@ JAGGED_BORDER_OCEAN_AMPLITUDE_DIVISOR = 100
 # straight line by construction. Borders are made to look hand drawn by querying
 # that field in a displaced coordinate space, using fractal (1/f) noise so that
 # every scale is represented: one bend per cell down to pixel-scale raggedness.
+# Border style: the fractal warp (default) or the pre-0.4.1 single octave jitter.
+# Kept as a project setting so existing maps and workflows can reproduce the
+# old look, and so the two can be compared side by side.
+JAGGED_STYLE_FRACTAL = "fractal"
+JAGGED_STYLE_SINGLE_OCTAVE = "single_octave"
+JAGGED_STYLE_DEFAULT = JAGGED_STYLE_FRACTAL
+JAGGED_STYLE_LABELS = {
+    JAGGED_STYLE_FRACTAL: "Fractal (default)",
+    JAGGED_STYLE_SINGLE_OCTAVE: "Classic (pre-0.4.1)",
+}
+# Classic style: noise cell size as a fraction of the average seed spacing.
+JAGGED_SINGLE_OCTAVE_CELL_DIVISOR = 4.0
+
 JAGGED_DETAIL = 1.1             # spectral falloff: higher = smoother, softer borders
 JAGGED_VARIATION = 0.6          # 0 = every border wobbles alike, 1 = strong variety
 JAGGED_MIN_WAVELENGTH = 2.0     # px, finest feature the field may produce
