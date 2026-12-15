@@ -87,29 +87,29 @@ def test_each_style_runs_its_own_implementation(monkeypatch):
 
 def test_border_style_selector_exists_on_both_generation_tabs(window):
     left_panel = window._left_panel
-    boxes = left_panel._border_style_boxes
+    selectors = left_panel._border_style_buttons
 
-    assert set(boxes) == {TabName.TERRITORY, TabName.PROVINCE}
-    for box in boxes.values():
-        labels = [box.itemText(i) for i in range(box.count())]
+    assert set(selectors) == {TabName.TERRITORY, TabName.PROVINCE}
+    for style_buttons in selectors.values():
+        labels = [button.text() for button in style_buttons.values()]
         assert labels == list(config.JAGGED_STYLE_LABELS.values())
-        assert box.currentData() == config.JAGGED_STYLE_DEFAULT
+        checked = [value for value, button in style_buttons.items() if button.isChecked()]
+        assert checked == [config.JAGGED_STYLE_DEFAULT]
 
 
 def test_selector_changes_the_project_style_and_stays_in_sync(window):
     app_context = window._context
-    left_panel = window._left_panel
-    provinces = left_panel._border_style_boxes[TabName.PROVINCE]
+    selectors = window._left_panel._border_style_buttons
 
-    provinces.setCurrentIndex(provinces.findData(config.JAGGED_STYLE_SINGLE_OCTAVE))
+    selectors[TabName.PROVINCE][config.JAGGED_STYLE_SINGLE_OCTAVE].setChecked(True)
     assert app_context.project.jagged_style == config.JAGGED_STYLE_SINGLE_OCTAVE
 
     # the territory selector follows the same project setting
-    territory = left_panel._border_style_boxes[TabName.TERRITORY]
-    assert territory.currentData() == config.JAGGED_STYLE_SINGLE_OCTAVE
+    assert selectors[TabName.TERRITORY][config.JAGGED_STYLE_SINGLE_OCTAVE].isChecked()
 
     app_context.project_controller.set_jagged_style(config.JAGGED_STYLE_FRACTAL)
-    assert provinces.currentData() == config.JAGGED_STYLE_FRACTAL
+    assert selectors[TabName.PROVINCE][config.JAGGED_STYLE_FRACTAL].isChecked()
+    assert not selectors[TabName.PROVINCE][config.JAGGED_STYLE_SINGLE_OCTAVE].isChecked()
 
 
 def test_project_controller_rejects_unknown_styles():

@@ -49,6 +49,9 @@ class ImageDisplay(QGraphicsView):
             self.resetTransform()
             return
 
+        # A same-sized replacement (e.g. a regenerated map) keeps the camera.
+        keep_view = self._image is not None and self._image.size == image.size
+
         if image.mode != "RGBA":
             image = image.convert("RGBA")
 
@@ -66,8 +69,9 @@ class ImageDisplay(QGraphicsView):
         
         self._pixmap_item.setPixmap(pixmap)
         self._scene.setSceneRect(self._pixmap_item.boundingRect())
-        
-        self._fit_image()
+
+        if not keep_view:
+            self._fit_image()
 
     def wheelEvent(self, event):
         """Zoom in and out using the scroll wheel"""
