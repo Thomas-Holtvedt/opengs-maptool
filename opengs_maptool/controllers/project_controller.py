@@ -8,6 +8,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 from opengs_maptool.models.project import Project
 from opengs_maptool.services.project_service import ProjectService
 from opengs_maptool.logic import datastructure as ds
+import opengs_maptool.config as config
 
 
 class ProjectAttribute(Enum):
@@ -54,6 +55,7 @@ class ProjectAttribute(Enum):
     oceanic_province_density = auto()
     province_density_strength = auto()
     province_jagged_land_amplitude = auto()
+    jagged_style = auto()
     province_jagged_ocean_amplitude = auto()
     province_exclude_ocean = auto()
 
@@ -272,6 +274,13 @@ class ProjectController(QObject):
         if value != self._context.project.province_density_strength:
             self._context.project.province_density_strength = value
             self._notify_project_modified(ProjectAttribute.province_density_strength)
+
+    def set_jagged_style(self, value: str) -> None:
+        if value not in config.JAGGED_STYLE_LABELS:
+            raise ValueError(f"Unknown border style: {value!r}")
+        if value != self._context.project.jagged_style:
+            self._context.project.jagged_style = value
+            self._notify_project_modified(ProjectAttribute.jagged_style)
 
     def set_province_jagged_land_amplitude(self, value: int | float) -> None:
         if value != self._context.project.province_jagged_land_amplitude:

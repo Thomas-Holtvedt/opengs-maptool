@@ -58,6 +58,8 @@ class Project:
         self.land_province_density = config.LAND_PROVINCES_DEFAULT
         self.oceanic_province_density = config.OCEAN_PROVINCES_DEFAULT
         self.province_density_strength = config.DENSITY_STRENGTH_DEFAULT
+        # "fractal" (default) or "single_octave" (classic, pre-0.4.1 look)
+        self.jagged_style = config.JAGGED_STYLE_DEFAULT
         self.province_jagged_land_amplitude = config.JAGGED_BORDER_LAND_AMPLITUDE_DEFAULT
         self.province_jagged_ocean_amplitude = config.JAGGED_BORDER_OCEAN_AMPLITUDE_DEFAULT
         self.province_exclude_ocean = False

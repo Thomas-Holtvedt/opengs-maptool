@@ -1,4 +1,6 @@
 from __future__ import annotations
+from functools import lru_cache
+
 import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
@@ -6,7 +8,7 @@ from scipy.spatial import cKDTree
 from scipy.ndimage import distance_transform_edt, label as ndlabel
 from typing import Any, TYPE_CHECKING
 import opengs_maptool.config as config
-from opengs_maptool.controllers.progress_controller import ProgressController
+from opengs_maptool.controllers.progress_controller import NULL_PROGRESS, ProgressController
 import opengs_maptool.logic.datastructure as ds
 from opengs_maptool.logic.numb_gen import NumberSeries
 
@@ -98,9 +100,13 @@ def lloyd_relaxation(
         coords_xy = np.flip(coords_yx, axis=1).astype(np.float32)
         rng = np.random.default_rng(rng_seed)
 
-        # Subsample for centroid computation
-        if len(coords_xy) > MAX_LLOYD_SAMPLE:
-            sample_idx = rng.choice(len(coords_xy), size=MAX_LLOYD_SAMPLE, replace=False)
+        # Subsample for centroid computation. A centroid only needs a few dozen
+        # samples per cell to be accurate enough, and this runs once per cell per
+        # iteration, so the cap follows the seed count instead of always being
+        # MAX_LLOYD_SAMPLE (which dominated small territories).
+        sample_cap = min(MAX_LLOYD_SAMPLE, max(2048, 64 * len(point_seeds)))
+        if len(coords_xy) > sample_cap:
+            sample_idx = rng.choice(len(coords_xy), size=sample_cap, replace=False)
             sample_xy = coords_xy[sample_idx]
         else:
             sample_xy = coords_xy
@@ -136,25 +142,118 @@ def lloyd_relaxation(
     return point_seeds
 
 
-def _build_jitter_maps(amplitude_factor, h: int, w: int, seeds_arr: ds.JitterSeedsArray) -> tuple[ds.JitterSeedsArray, ds.JitterSeedsArray] | tuple[None, None]:
-    """Build spatially-correlated noise maps for jagged border effect.
+def _content_window(*masks: ds.BooleanMaskMap | None) -> tuple[int, int, int, int] | None:
+    """Smallest (y0, y1, x0, x1) holding every True pixel of the given masks."""
+    any_true: ds.BooleanMaskMap | None = None
+    for mask in masks:
+        if mask is None:
+            continue
+        any_true = mask if any_true is None else (any_true | mask)
+    if any_true is None:
+        return None
+    rows = np.flatnonzero(any_true.any(axis=1))
+    if rows.size == 0:
+        return None
+    cols = np.flatnonzero(any_true.any(axis=0))
+    return int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
 
-    Returns (jitter_x, jitter_y) arrays of shape (h, w), or (None, None)
-    if jagged borders cannot be applied.
+
+def _avg_seed_spacing(seeds_arr: ds.JitterSeedsArray) -> float:
+    """Mean nearest-neighbour distance between seeds, in pixels."""
+    if len(seeds_arr) < 2:
+        return 0.0
+    nn_dists, _ = cKDTree(seeds_arr).query(seeds_arr, k=2)
+    return float(nn_dists[:, 1].mean())
+
+
+@lru_cache(maxsize=16)
+def _spectral_filter(h: int, w: int, cell_size: float) -> NDArray[np.float32]:
+    """Amplitude envelope for _fractal_field, cached per grid size."""
+    fy = np.fft.fftfreq(h)[:, None]
+    fx = np.fft.rfftfreq(w)[None, :]
+    freq = np.sqrt(fy * fy + fx * fx)
+    freq[0, 0] = 1.0
+
+    f_low = 1.0 / max(cell_size, 2.0)                       # biggest feature
+    f_high = 1.0 / max(config.JAGGED_MIN_WAVELENGTH, 2.0)   # finest detail
+
+    with np.errstate(divide="ignore", over="ignore"):
+        amp = (freq / f_low) ** (-config.JAGGED_DETAIL / 2.0)
+    # Soft band limits. Hard cutoffs leave the fine end as pure fuzz and drop
+    # the middle of the spectrum, which is what makes borders read as either
+    # smooth lobes or white noise instead of drawn strokes.
+    amp /= np.sqrt(1.0 + (f_low / (freq + 1e-12)) ** 4.0)
+    amp /= np.sqrt(1.0 + (freq / f_high) ** 4.0)
+    amp[0, 0] = 0.0
+    return amp.astype(np.float32)
+
+
+def _fractal_field(h: int, w: int, cell_size: float, rng: np.random.Generator) -> NDArray[np.float32]:
+    """Unit-variance fractal noise, synthesised in the frequency domain.
+
+    Amplitude falls off as f**(-JAGGED_DETAIL/2), so features of every scale are
+    present at once: one bend per cell at the coarse end, raggedness at the
+    JAGGED_MIN_WAVELENGTH end. Structure much larger than a cell is rolled off,
+    because it would warp whole regions instead of bending the borders between
+    them.
+    """
+    from scipy.fft import irfft2, rfft2
+
+    workers = -1 if h * w > 512 * 512 else 1
+    white = rng.standard_normal((h, w)).astype(np.float32)
+    spectrum = rfft2(white, workers=workers)
+    spectrum *= _spectral_filter(h, w, round(cell_size, 3))
+    spectrum[0, 0] = 0.0
+    field = irfft2(spectrum, s=(h, w), workers=workers)
+    std = float(field.std())
+    if std > 1e-9:
+        field = field / std
+    return field
+
+
+def _strength_field(h: int, w: int, cell_size: float, rng: np.random.Generator) -> NDArray[np.float32] | None:
+    """Very low frequency multiplier so border character varies across a map.
+
+    Uniform noise on every border is a giveaway: real maps mix tidy borders
+    (a river, a surveyed line) with wild ones. This modulates displacement
+    strength over ~4 cells so neighbouring regions do not all wobble alike.
+    """
+    from scipy.ndimage import zoom as ndzoom
+
+    amount = config.JAGGED_VARIATION
+    if amount <= 0:
+        return None
+    step = max(8.0, cell_size * 4.0)
+    gh = int(np.ceil(h / step)) + 2
+    gw = int(np.ceil(w / step)) + 2
+    coarse = rng.standard_normal((gh, gw)).astype(np.float32)
+    up = ndzoom(coarse, (h / gh, w / gw), order=1)[:h, :w]
+    std = float(up.std())
+    if std > 1e-6:
+        up = up / std
+    return 1.0 + amount * np.tanh(up * 0.8)
+
+
+def _build_jitter_maps(
+        amplitude_factor: float, h: int, w: int, seeds_arr: ds.JitterSeedsArray,
+    ) -> tuple[ds.JitterSeedsArray, ds.JitterSeedsArray] | tuple[None, None]:
+    """Classic (pre-0.4.1) border jitter: one smooth, low frequency noise band.
+
+    Kept for the "Classic" border style so existing maps and CK3 mod workflows
+    can reproduce their previous output. It only bends a border by a pixel or
+    two, which is why the fractal style became the default.
     """
     if len(seeds_arr) < 2:
         return None, None
 
     from scipy.ndimage import zoom as ndzoom
 
-    rng = np.random.default_rng(42)
-    seed_tree = cKDTree(seeds_arr)
-    nn_dists, _ = seed_tree.query(seeds_arr, k=2)
+    rng = np.random.default_rng(42)   # classic behaviour: same pattern every run
+    nn_dists, _ = cKDTree(seeds_arr).query(seeds_arr, k=2)
     avg_dist = float(nn_dists[:, 1].mean())
     amplitude = avg_dist * amplitude_factor
 
-    # Coarse noise grid — each cell covers ~avg_dist/4 pixels
-    cell = max(4, int(avg_dist / 4))
+    cell = max(4, int(avg_dist / config.JAGGED_SINGLE_OCTAVE_CELL_DIVISOR))
     ch = (h + cell - 1) // cell + 1
     cw = (w + cell - 1) // cell + 1
     jx = ndzoom(rng.uniform(-amplitude, amplitude, (ch, cw)),
@@ -165,13 +264,67 @@ def _build_jitter_maps(amplitude_factor, h: int, w: int, seeds_arr: ds.JitterSee
 
 
 def _jitter_coords(
-        coords_xy: ds.JitterSeedsArray, coords_yx: ds.JitterSeedsArray, jitter_x: ds.JitterSeedsArray, jitter_y: ds.JitterSeedsArray
+        coords_xy: ds.JitterSeedsArray, coords_yx: ds.JitterSeedsArray,
+        jitter_x: ds.JitterSeedsArray, jitter_y: ds.JitterSeedsArray,
     ) -> ds.JitterSeedsArray:
-    """Return a copy of coords_xy with spatially-correlated noise added."""
+    """Return a copy of coords_xy with the classic jitter added."""
     out = coords_xy.copy()
     out[:, 0] += jitter_x[coords_yx[:, 0], coords_yx[:, 1]]
     out[:, 1] += jitter_y[coords_yx[:, 0], coords_yx[:, 1]]
     return out
+
+
+class _JaggedWarp:
+    """Fractal domain warp used to break Voronoi straightness.
+
+    A region border is the argmin of a distance field, so it is a straight line
+    by construction — Lloyd relaxation pushes it even closer to one. The only
+    way to get a hand-drawn edge is to query that distance field in a
+    *displaced* coordinate space, and the displacement has to be broadband:
+
+      * coarse features (~one cell) give the long, confident bends and detours
+        a cartographer draws
+      * mid scales give the small zig-zags along a border
+      * the finest detail (~2 px) gives the ragged, drawn-by-hand pixels
+
+    A single smooth noise band (the previous implementation) bent every border
+    by a couple of pixels at one frequency, which reads as "wavy straight
+    line" rather than as a drawn border.
+
+    The field is built for the bounding box of the mask being processed, so
+    cost scales with the pixels actually assigned, not with the map size.
+    """
+
+    def __init__(self, shape: tuple[int, int], avg_dist: float, amplitude_factor: float,
+                 rng: np.random.Generator):
+        h, w = shape
+        self.empty = True
+        if avg_dist <= 0 or amplitude_factor <= 0 or h <= 0 or w <= 0:
+            return
+
+        # Per-channel RMS so the displacement vector has the requested length.
+        amplitude = amplitude_factor * avg_dist / np.sqrt(2.0)
+        cell_size = max(avg_dist, 4.0)
+        strength = _strength_field(h, w, cell_size, rng)
+        self.dx = amplitude * _fractal_field(h, w, cell_size, rng)
+        self.dy = amplitude * _fractal_field(h, w, cell_size, rng)
+        if strength is not None:
+            self.dx *= strength
+            self.dy *= strength
+        self.empty = False
+
+    def warp(self, coords_xy: ds.JitterSeedsArray, coords_yx: ds.JitterSeedsArray,
+             origin_yx: tuple[int, int]) -> ds.JitterSeedsArray:
+        """Return coords_xy displaced by the field (local bbox coordinates)."""
+        if self.empty:
+            return coords_xy
+        origin_y, origin_x = origin_yx
+        local_y = coords_yx[:, 0] - origin_y
+        local_x = coords_yx[:, 1] - origin_x
+        out = coords_xy.copy()
+        out[:, 0] += self.dx[local_y, local_x]
+        out[:, 1] += self.dy[local_y, local_x]
+        return out
 
 
 def _remove_enclaves(pmap: ds.RegionPixelMap, mask: ds.BooleanMaskMap, progress_controller: ProgressController) -> None:
@@ -187,9 +340,19 @@ def _remove_enclaves(pmap: ds.RegionPixelMap, mask: ds.BooleanMaskMap, progress_
     cleared = np.zeros(pmap.shape, dtype=bool)
 
     if len(unique_ids) > 0:
+        # Per-region bounding boxes, so each connectivity check only has to look
+        # at the area the region actually covers. The previous version labelled
+        # the whole map once per region, which is O(regions * map).
+        windows = region_windows(pmap)
+
         # Track loop iteration through unique region IDs (dominates ~95% of enclave removal)
         for rid in progress_controller.track_iteration(unique_ids):
-            region_mask = pmap == rid
+            rid = int(rid)
+            window = windows.get(rid)
+            if window is None:
+                continue
+            ty0, ty1, tx0, tx1 = window
+            region_mask = pmap[ty0:ty1, tx0:tx1] == rid
             labeled, n = ndlabel(region_mask)
             if n <= 1:
                 continue
@@ -197,18 +360,54 @@ def _remove_enclaves(pmap: ds.RegionPixelMap, mask: ds.BooleanMaskMap, progress_
             comp_sizes = np.bincount(labeled.ravel())[1:]  # skip background 0
             largest = comp_sizes.argmax() + 1
             small = region_mask & (labeled != largest)
-            pmap[small] = -1
-            cleared |= small
+            region_view = pmap[ty0:ty1, tx0:tx1]
+            region_view[small] = -1
+            cleared[ty0:ty1, tx0:tx1] |= small
 
-    # Fill cleared pixels from nearest assigned neighbor
+    # Fill cleared pixels from nearest assigned neighbor. Every source pixel is
+    # inside the mask window, so cropping the transform to it stays exact.
     if cleared.any() and (pmap >= 0).any():
-        _, (ny, nx) = distance_transform_edt(pmap < 0, return_indices=True)
-        pmap[cleared] = pmap[ny[cleared], nx[cleared]]
+        window = _content_window(mask)
+        if window is None:
+            return
+        wy0, wy1, wx0, wx1 = window
+        sub = pmap[wy0:wy1, wx0:wx1]
+        _, (ny, nx) = distance_transform_edt(sub < 0, return_indices=True)
+        sub_cleared = cleared[wy0:wy1, wx0:wx1]
+        sub[sub_cleared] = sub[ny[sub_cleared], nx[sub_cleared]]
+        cleared[wy0:wy1, wx0:wx1] = False
+        pmap[wy0:wy1, wx0:wx1] = sub
+
+
+def region_windows(pmap: ds.RegionPixelMap) -> dict[int, tuple[int, int, int, int]]:
+    """Bounding box per region id as {id: (y0, y1, x0, x1)}.
+
+    One C-level pass over the map instead of a scan per region; regions are
+    dense sequential indices, which is what find_objects needs.
+    """
+    from scipy.ndimage import find_objects
+
+    if pmap.size == 0:
+        return {}
+    # find_objects skips the background label 0 and its result is positional:
+    # entry i belongs to label i + 1. Shifting the map by one therefore makes
+    # entry i belong to region id i, with -1 (unassigned) as the background.
+    highest = int(pmap.max()) + 1
+    slices = find_objects(pmap + 1, max_label=highest + 1)
+    windows = {}
+    for rid, window in enumerate(slices):
+        if window is None:
+            continue
+        windows[rid] = (
+            window[0].start, window[0].stop, window[1].start, window[1].stop
+        )
+    return windows
 
 
 def assign_regions(
         mask: ds.BooleanMaskMap, seeds: list[ds.IntCoordinate], start_index: int,
-        progress_controller: ProgressController, amplitude_factor=0.0
+        progress_controller: ProgressController, amplitude_factor=0.0,
+        jagged_style: str = config.JAGGED_STYLE_FRACTAL,
     ) -> ds.RegionPixelMap:
     """
     Assign each pixel in mask to the nearest seed, respecting boundaries.
@@ -219,10 +418,10 @@ def assign_regions(
     boundary lines. Seedless components are filled by nearest assigned
     pixel (Euclidean fallback).
 
-    When jagged=True, spatially-correlated noise is added to pixel
-    coordinates before the nearest-seed query, producing irregular
-    borders instead of straight Voronoi edges. A post-processing pass
-    removes any enclaves created by the noise.
+    When amplitude_factor > 0, pixel coordinates are displaced by a fractal
+    noise field (see _JaggedWarp) before the nearest-seed query, producing
+    hand-drawn looking borders instead of straight Voronoi edges. A
+    post-processing pass removes any enclaves created by the noise.
     """
 
     """
@@ -248,9 +447,21 @@ def assign_regions(
 
         seeds_arr: ds.JitterSeedsArray = np.array(seeds, dtype=np.float32)
 
+        warp = None
         jitter_x = jitter_y = None
-        if amplitude_factor != 0.0:
+        origin_yx = (0, 0)
+        if amplitude_factor != 0.0 and jagged_style == config.JAGGED_STYLE_SINGLE_OCTAVE:
             jitter_x, jitter_y = _build_jitter_maps(amplitude_factor, h, w, seeds_arr)
+        elif amplitude_factor != 0.0:
+            # Build the field only over the bounding box of this mask, so a
+            # per-territory call costs its own pixels, not the whole map.
+            window = _content_window(mask)
+            if window is not None:
+                origin_y, origin_x = window[0], window[2]
+                bbox = (window[1] - origin_y, window[3] - origin_x)
+                rng = np.random.default_rng(config.JAGGED_SEED)
+                warp = _JaggedWarp(bbox, _avg_seed_spacing(seeds_arr), amplitude_factor, rng)
+                origin_yx = (origin_y, origin_x)
 
     with progress_controller.execute_phase(label_phase):
         labeled, num_components = ndlabel(mask)
@@ -262,7 +473,9 @@ def assign_regions(
             coords_yx: NDArray[np.intp] = np.column_stack(np.where(mask))
             coords_xy = np.flip(coords_yx, axis=1).astype(np.float32)
             query_xy = coords_xy
-            if jitter_x is not None:
+            if warp is not None:
+                query_xy = warp.warp(coords_xy, coords_yx, origin_yx)
+            elif jitter_x is not None:
                 query_xy = _jitter_coords(coords_xy, coords_yx, jitter_x, jitter_y)
             tree = cKDTree(seeds_arr)
             _, labels = tree.query(query_xy, k=1)
@@ -286,7 +499,9 @@ def assign_regions(
                 coords_yx = np.column_stack(np.where(comp_mask))
                 coords_xy = np.flip(coords_yx, axis=1).astype(np.float32)
                 query_xy = coords_xy
-                if jitter_x is not None:
+                if warp is not None:
+                    query_xy = warp.warp(coords_xy, coords_yx, origin_yx)
+                elif jitter_x is not None:
                     query_xy = _jitter_coords(coords_xy, coords_yx, jitter_x, jitter_y)
 
                 local_seeds = seeds_arr[seed_indices]
@@ -308,9 +523,9 @@ def assign_regions(
             ua = unassigned
             pmap[ua] = pmap[ny[ua], nx[ua]]
 
-    # 5. Remove enclaves created by jitter
+    # 5. Remove enclaves created by the border style
     with progress_controller.execute_phase(enclave_phase) as enclave_progress:
-        if jitter_x is not None:
+        if warp is not None or jitter_x is not None:
             _remove_enclaves(pmap, mask, enclave_progress)
 
     return pmap
@@ -482,6 +697,7 @@ def create_region_map(
         progress_controller: ProgressController,
         density: NDArray[Any] | None = None, density_strength: float = 1.0,
         amplitude_factor=0.0,
+        jagged_style: str = config.JAGGED_STYLE_FRACTAL,
     ) -> tuple[ds.RegionPixelMap, list[ds.RegionMetadata], int]:
     """
     Unified region map creator for both provinces and territories.
@@ -505,15 +721,34 @@ def create_region_map(
     Out of this, the following step distribution is concluded:
     """
 
+    if progress_controller is None:
+        progress_controller = NULL_PROGRESS
+
     sampling_phase = progress_controller.add_phase(step_weight=36)
     lloyd_phase = progress_controller.add_phase(step_weight=round(118 * (config.LLOYD_ITERATIONS / 4)))
     assign_phase = progress_controller.add_phase(step_weight=656)
     borders_phase = progress_controller.add_phase(step_weight=190)
+    full_shape = fill_mask.shape
 
     with progress_controller.execute_phase(sampling_phase):
         if num_points <= 0 or not fill_mask.any():
-            empty = np.full(fill_mask.shape, -1, np.int32)
+            empty = np.full(full_shape, -1, np.int32)
             return empty, [], start_index
+
+        # Everything below runs on the bounding box of the masks. Province
+        # generation calls this once per territory on the whole map array, and
+        # an exact distance transform over a few million pixels just to fill a
+        # few hundred pixels in one corner was ~50% of the generation time.
+        # Every fill source is inside this box, so the result stays exact.
+        window = _content_window(fill_mask, border_mask)
+        if window is None:
+            return np.full(full_shape, -1, np.int32), [], start_index
+        y0, y1, x0, x1 = window
+        fill_mask = fill_mask[y0:y1, x0:x1]
+        if border_mask is not None:
+            border_mask = border_mask[y0:y1, x0:x1]
+        if density is not None:
+            density = density[y0:y1, x0:x1]
 
         seeds = random_seeds(
             fill_mask, num_points, density=density, density_strength=density_strength
@@ -521,7 +756,7 @@ def create_region_map(
 
     with progress_controller.execute_phase(lloyd_phase) as lloyd_progress:
         if not seeds:
-            empty = np.full(fill_mask.shape, -1, np.int32)
+            empty = np.full(full_shape, -1, np.int32)
             return empty, [], start_index
         else:
             seeds = lloyd_relaxation( # TODO: provide an rng seed for reproducibility
@@ -531,7 +766,10 @@ def create_region_map(
             )
 
     with progress_controller.execute_phase(assign_phase) as assign_progress:
-        pmap = assign_regions(fill_mask, seeds, start_index, assign_progress, amplitude_factor=amplitude_factor)
+        pmap = assign_regions(
+            fill_mask, seeds, start_index, assign_progress,
+            amplitude_factor=amplitude_factor, jagged_style=jagged_style,
+        )
 
     with progress_controller.execute_phase(borders_phase) as borders_progress:
         build_phase = borders_progress.add_phase(step_weight=100)
@@ -547,6 +785,17 @@ def create_region_map(
             # assign_borders is not able to create sub progress (based mostly on external functions)
             assign_borders(pmap, border_mask)
             next_index = start_index + len(seeds)
+
+        # Metadata centroids are bbox-local; put them back in map coordinates.
+        if x0 or y0:
+            for entry in metadata:
+                entry.x += x0
+                entry.y += y0
+
+    if pmap.shape != full_shape:
+        placed = np.full(full_shape, -1, np.int32)
+        placed[y0:y1, x0:x1] = pmap
+        pmap = placed
 
     return pmap, metadata, next_index
 

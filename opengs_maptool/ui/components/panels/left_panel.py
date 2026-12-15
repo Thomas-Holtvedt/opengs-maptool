@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QFormLayout, QGroupBox, QLineEdit, QPushButton,
+    QComboBox, QFormLayout, QGroupBox, QLabel, QLineEdit, QPushButton,
     QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QStackedWidget
 )
 
@@ -69,6 +69,7 @@ class LeftPanel(QWidget):
         self._tab_page_layouts: dict[TabName, QVBoxLayout] = {}
         self._tab_import_buttons: dict[TabName, list[QPushButton]] = {}
         self._generation_slider_widgets: dict[TabName, QWidget] = {}
+        self._border_style_boxes: dict[TabName, QComboBox] = {}
         self._generation_sliders = {}
 
         self._scroll.setWidget(self._content_widget)
@@ -230,6 +231,43 @@ class LeftPanel(QWidget):
                 display_scale=display_scale,
             )
             self._generation_sliders[attribute] = slider
+
+        # Border style applies to both levels, so it gets a selector on each
+        # generation tab (kept in sync through the project attribute).
+        for tab_name in (TabName.TERRITORY, TabName.PROVINCE):
+            style_row = QWidget()
+            style_layout = QVBoxLayout(style_row)
+            style_layout.setContentsMargins(0, 0, 0, 0)
+            style_layout.addWidget(QLabel("Border Style:"))
+
+            style_box = QComboBox()
+            for value, label in config.JAGGED_STYLE_LABELS.items():
+                style_box.addItem(label, value)
+            style_box.setCurrentIndex(
+                max(0, style_box.findData(self._context.project.jagged_style))
+            )
+            style_box.currentIndexChanged.connect(
+                lambda _index, box=style_box: (
+                    self._context.project_controller.set_jagged_style(box.currentData())
+                )
+            )
+            style_layout.addWidget(style_box)
+
+            self._generation_slider_widgets[tab_name].layout().addWidget(style_row)
+            self._border_style_boxes[tab_name] = style_box
+
+    def _update_border_style_boxes(self) -> None:
+        """Re-select the project's border style in both tab selectors."""
+        style = self._context.project.jagged_style
+        for box in self._border_style_boxes.values():
+            index = box.findData(style)
+            if index < 0 or box.currentIndex() == index:
+                continue
+            was_blocked = box.blockSignals(True)
+            try:
+                box.setCurrentIndex(index)
+            finally:
+                box.blockSignals(was_blocked)
 
     def _update_generation_slider(self, attribute: ProjectAttribute) -> None:
         slider = self._generation_sliders.get(attribute)
@@ -635,6 +673,8 @@ class LeftPanel(QWidget):
 
     def _on_project_modification(self, attribute: ProjectAttribute):
         self._update_generation_slider(attribute)
+        if attribute == ProjectAttribute.jagged_style:
+            self._update_border_style_boxes()
 
         color_button = self._land_color_buttons.get(attribute)
         if color_button is not None:
@@ -690,6 +730,7 @@ class LeftPanel(QWidget):
             ProjectAttribute.territory_density_strength,
             ProjectAttribute.territory_jagged_land_amplitude,
             ProjectAttribute.territory_jagged_ocean_amplitude,
+            ProjectAttribute.jagged_style,
             # Generate Territories button are already updated on slot changes
         }:
             # update image displays
@@ -703,6 +744,7 @@ class LeftPanel(QWidget):
             ProjectAttribute.province_density_strength,
             ProjectAttribute.province_jagged_land_amplitude,
             ProjectAttribute.province_jagged_ocean_amplitude,
+            ProjectAttribute.jagged_style,
         }:
             # update image displays
             self._refresh_tab_view(TabName.PROVINCE)

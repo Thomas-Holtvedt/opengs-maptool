@@ -4,6 +4,7 @@ import pytest
 
 from opengs_maptool.controllers.project_controller import ProjectAttribute, ProjectController
 from opengs_maptool.models.project import Project
+import opengs_maptool.config as config
 
 
 @pytest.fixture
@@ -20,6 +21,9 @@ def _changed_value(value):
         return value + 1
     if isinstance(value, tuple):
         return tuple((channel + 1) % 256 for channel in value)
+    if isinstance(value, str) and value in config.JAGGED_STYLE_LABELS:
+        # enumerated setting: switch to the other valid value
+        return next(style for style in config.JAGGED_STYLE_LABELS if style != value)
     if isinstance(value, str):
         return f"{value} updated"
     if isinstance(value, list):
