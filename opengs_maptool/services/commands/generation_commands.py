@@ -151,7 +151,7 @@ def cmd_province_density_strength_set(context: ApplicationContext, factor: float
 @register_command("border.style.set", args=[
     CommandArgSpec(
         "style", arg_type=str,
-        description="Border style: 'fractal' (default) or 'single_octave' (classic pre-0.4.1 look).",
+        description="Border style: 'single_octave' (classic, default) or 'fractal'.",
     ),
 ])
 def cmd_border_style_set(context: ApplicationContext, style: str) -> CommandResponse:

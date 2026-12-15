@@ -22,7 +22,7 @@ border.style.set <style>
 
 - Type: `str`
 - Required positional argument
-- Description: Border style: 'fractal' (default) or 'single_octave' (classic pre-0.4.1 look).
+- Description: Border style: 'single_octave' (classic, default) or 'fractal'.
 
 ---
 

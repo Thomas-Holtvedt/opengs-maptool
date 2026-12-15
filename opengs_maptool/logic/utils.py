@@ -407,7 +407,7 @@ def region_windows(pmap: ds.RegionPixelMap) -> dict[int, tuple[int, int, int, in
 def assign_regions(
         mask: ds.BooleanMaskMap, seeds: list[ds.IntCoordinate], start_index: int,
         progress_controller: ProgressController, amplitude_factor=0.0,
-        jagged_style: str = config.JAGGED_STYLE_FRACTAL,
+        jagged_style: str = config.JAGGED_STYLE_DEFAULT,
     ) -> ds.RegionPixelMap:
     """
     Assign each pixel in mask to the nearest seed, respecting boundaries.
@@ -697,7 +697,7 @@ def create_region_map(
         progress_controller: ProgressController,
         density: NDArray[Any] | None = None, density_strength: float = 1.0,
         amplitude_factor=0.0,
-        jagged_style: str = config.JAGGED_STYLE_FRACTAL,
+        jagged_style: str = config.JAGGED_STYLE_DEFAULT,
     ) -> tuple[ds.RegionPixelMap, list[ds.RegionMetadata], int]:
     """
     Unified region map creator for both provinces and territories.
