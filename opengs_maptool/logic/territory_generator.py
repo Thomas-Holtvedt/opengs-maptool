@@ -76,6 +76,7 @@ def generate_territory_map(
             density=density_arr, density_strength=density_strength,
             amplitude_factor=land_amplitude_factor,
             jagged_style=project.jagged_style,
+            seed_salt=1,
         )
 
     with progress_controller.execute_phase(phase4) as sub_progress4:
@@ -91,6 +92,7 @@ def generate_territory_map(
                 density=sea_density, density_strength=sea_density_strength,
                 amplitude_factor=ocean_amplitude_factor,
                 jagged_style=project.jagged_style,
+                seed_salt=2,
             )
         else:
             # Consume sub_progress4 (which surprisingly isn't nededed) to keep the progress bar moving
