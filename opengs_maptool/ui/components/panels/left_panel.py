@@ -24,7 +24,7 @@ from opengs_maptool.logic.density_generator import (
 )
 from opengs_maptool.logic.export_module import (
     export_image, export_territory_definitions, export_territory_history,
-    export_province_definitions, ExportFormat
+    export_province_definitions, export_border_geojson, ExportFormat
 )
 from opengs_maptool.logic.land_actions import get_land_informations
 from opengs_maptool.logic.territory_generator import generate_territory_map
@@ -35,7 +35,7 @@ from opengs_maptool.ui.buttons import (
     create_button, create_checkbox, create_slider, ColorPickerButton
 )
 from opengs_maptool.ui.file_dialogs import (
-    pick_open_image, pick_save_data, pick_save_image
+    pick_open_image, pick_save_data, pick_save_geojson, pick_save_image
 )
 from opengs_maptool.ui.modals.error_modal import ErrorModal
 from opengs_maptool.ui.notifications.notification_manager import NotificationManager
@@ -634,6 +634,14 @@ class LeftPanel(QWidget):
         )
         self._register_export_button(ProjectAttribute.province_data, btn_export_province_definitions)
 
+        # Export province borders as GeoJSON (vector outlines for GIS tools)
+        btn_export_province_borders = create_button(
+            actions_layout,
+            "Export Province Borders (GeoJSON)",
+            self._export_province_borders,
+        )
+        self._register_export_button(ProjectAttribute.province_data, btn_export_province_borders)
+
         actions_group.setLayout(actions_layout)
         self._content_layout.addWidget(actions_group)
 
@@ -666,6 +674,13 @@ class LeftPanel(QWidget):
             return
 
         export_image(path, image, data, raise_on_error=False)
+
+    def _export_province_borders(self) -> None:
+        path = pick_save_geojson(self, "Export Province Borders")
+        if not path:
+            return
+
+        export_border_geojson(self._context.project, path)
 
     def _export_project_data(self, project, exporter_function: Callable[[Project, str, ExportFormat], None], title):
         path, fmt = pick_save_data(self, title)
