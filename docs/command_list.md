@@ -604,6 +604,26 @@ province.land_density.set <value>
 
 ---
 
+### `province.min_size.set`
+
+Sets the pixel size below which generated provinces are merged away.
+
+**Usage**
+
+```text
+province.min_size.set <value>
+```
+
+**Arguments**
+
+#### `<value>`
+
+- Type: `int`
+- Required positional argument
+- Description: Provinces smaller than this many pixels are merged into a neighbour when generating provinces. 0 turns it off.
+
+---
+
 ### `province.oceanic_density.set`
 
 Sets oceanic province density.

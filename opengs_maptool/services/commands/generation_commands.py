@@ -160,6 +160,20 @@ def cmd_province_density_strength_set(context: ApplicationContext, factor: float
     return CommandResponse(f"Province density strength set to {factor}.", MessageType.NORMAL)
 
 
+@register_command("province.min_size.set", args=[
+    CommandArgSpec(
+        "value", arg_type=int,
+        description="Provinces smaller than this many pixels are merged into a neighbour when generating provinces. 0 turns it off.",
+    ),
+])
+def cmd_province_min_size_set(context: ApplicationContext, value: int) -> CommandResponse:
+    """Sets the pixel size below which generated provinces are merged away."""
+    if value < 0:
+        return CommandResponse("The minimum province size cannot be negative.", MessageType.ERROR)
+    context.project_controller.set_min_province_px(value)
+    return CommandResponse(f"Minimum province size set to {value} px.", MessageType.NORMAL)
+
+
 @register_command("border.style.set", args=[
     CommandArgSpec(
         "style", arg_type=str,

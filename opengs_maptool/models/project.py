@@ -60,6 +60,8 @@ class Project:
         self.province_density_strength = config.DENSITY_STRENGTH_DEFAULT
         # "single_octave" (classic, default) or "fractal"
         self.jagged_style = config.JAGGED_STYLE_DEFAULT
+        # Merge provinces smaller than this many pixels into a neighbour (0 = off)
+        self.min_province_px = config.MIN_PROVINCE_PX_DEFAULT
 
         # Filled in by province generation: the province pixel map and its
         # border graph ({province_id: {"neighbours": {id: border_px}, "coastal": bool}}).

@@ -83,6 +83,14 @@ JAGGED_SINGLE_OCTAVE_CELL_DIVISOR = 4.0
 JAGGED_DETAIL = 1.1             # spectral falloff: higher = smoother, softer borders
 JAGGED_VARIATION = 0.6          # 0 = every border wobbles alike, 1 = strong variety
 JAGGED_MIN_WAVELENGTH = 2.0     # px, finest feature the field may produce
+
+# Sliver provinces: provinces with fewer pixels than this are merged into the
+# neighbour they share the most border with. 0 = off.
+MIN_PROVINCE_PX_MIN = 0
+MIN_PROVINCE_PX_MAX = 120
+MIN_PROVINCE_PX_TICK = 10
+MIN_PROVINCE_PX_STEP = 1
+MIN_PROVINCE_PX_DEFAULT = 0
 JAGGED_SEED = None              # None -> a new pattern each run, int -> reproducible
 
 # Number Series

@@ -437,6 +437,62 @@ def region_border_lengths(
     return counts
 
 
+def merge_small_regions(
+        pmap: ds.RegionPixelMap, min_pixels: int,
+        progress_controller: ProgressController | None = None,
+        max_passes: int = 4,
+        type_by_index: dict[int, str] | None = None,
+    ) -> int:
+    """Merge regions below min_pixels into the neighbour sharing most border.
+
+    Sliver provinces are usually an artefact of the border noise rather than a
+    meaningful region, and they are unusable in a game. Returns how many
+    regions were merged away.
+
+    type_by_index ({region index: province type}) keeps a region from being
+    merged across the coast or into a lake: an island province surrounded by
+    the sea has no land neighbour to merge into and is kept as it is.
+    """
+    if min_pixels <= 0 or not (pmap >= 0).any():
+        return 0
+
+    merged = 0
+    for _ in range(max_passes):
+        valid = pmap >= 0
+        ids, counts = np.unique(pmap[valid], return_counts=True)
+        small = ids[counts < min_pixels]
+        if small.size == 0:
+            break
+
+        borders = region_border_lengths(pmap, valid)
+        neighbour_weights: dict[int, list[tuple[int, int]]] = {}
+        for (left, right), px in borders.items():
+            if type_by_index is not None:
+                left_type, right_type = type_by_index.get(left), type_by_index.get(right)
+                if left_type is None or left_type != right_type:
+                    continue  # never across the coast or between land and lake
+            neighbour_weights.setdefault(left, []).append((px, right))
+            neighbour_weights.setdefault(right, []).append((px, left))
+
+        changed = False
+        for rid in small.tolist():
+            options = neighbour_weights.get(int(rid))
+            if not options:
+                continue
+            _, target = max(options)
+            target = int(target)
+            if (pmap == target).any():
+                pmap[pmap == rid] = target
+                merged += 1
+                changed = True
+        if not changed:
+            break
+
+    if merged and progress_controller is not None:
+        progress_controller.track_iteration(range(merged))
+    return merged
+
+
 def province_adjacency(
         pmap: ds.RegionPixelMap, id_by_index: dict[int, str],
         land_mask: ds.BooleanMaskMap | None = None,

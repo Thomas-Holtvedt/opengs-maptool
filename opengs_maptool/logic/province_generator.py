@@ -14,8 +14,8 @@ from scipy.ndimage import label as ndlabel
 from opengs_maptool.controllers.progress_controller import ProgressController
 from opengs_maptool.logic.numb_gen import NumberSeries
 from opengs_maptool.logic.utils import (
-    clear_used_colors, color_from_id, create_region_map, province_adjacency,
-    region_windows,
+    clear_used_colors, color_from_id, create_region_map, merge_small_regions,
+    province_adjacency, region_windows,
 )
 import opengs_maptool.logic.datastructure as ds
 from opengs_maptool.simple_types import TabName
@@ -258,6 +258,39 @@ def generate_province_map(
 
             all_metadata.extend(metadata)
             start_index = next_index
+
+        # Slivers: merge provinces below the threshold into the same-type
+        # neighbour they share the most border with (never across the coast, so
+        # an island stays an island). Their metadata has to go too, otherwise
+        # the exports list provinces that own no pixels.
+        province_types = {
+            d._pmap_index: d.province_type.value
+            for d in all_metadata if d.province_type is not None
+        }
+        if merge_small_regions(province_pmap, project.min_province_px, type_by_index=province_types):
+            surviving = set(np.unique(province_pmap[province_pmap >= 0]).tolist())
+            dropped = {d.province_id for d in all_metadata if d._pmap_index not in surviving}
+            all_metadata = [d for d in all_metadata if d._pmap_index in surviving]
+
+            # Close the gaps the merged provinces leave in the numbering, so
+            # the exported ids stay contiguous (1..n without holes).
+            renumbered: dict[str, str] = {}
+            ids = NumberSeries(
+                config.PROVINCE_ID_PREFIX, config.PROVINCE_ID_START, config.PROVINCE_ID_END,
+            )
+            for meta in all_metadata:
+                old_id = meta.province_id
+                meta.province_id = ids.get_id()
+                if old_id != meta.province_id:
+                    renumbered[old_id] = meta.province_id
+
+            for terr, _ in all_terrs:
+                if terr.province_ids:
+                    terr.province_ids = [
+                        renumbered.get(pid, pid)
+                        for pid in terr.province_ids
+                        if pid not in dropped
+                    ]
 
         # Keep the finished map and its border graph, so exports can look up
         # neighbours and coastlines without re-deriving them from the image.

@@ -55,6 +55,7 @@ class ProjectAttribute(Enum):
     oceanic_province_density = auto()
     province_density_strength = auto()
     province_jagged_land_amplitude = auto()
+    min_province_px = auto()
     jagged_style = auto()
     province_jagged_ocean_amplitude = auto()
     province_exclude_ocean = auto()
@@ -281,6 +282,12 @@ class ProjectController(QObject):
         if value != self._context.project.jagged_style:
             self._context.project.jagged_style = value
             self._notify_project_modified(ProjectAttribute.jagged_style)
+
+    def set_min_province_px(self, value: int | float) -> None:
+        value = int(value)
+        if value != self._context.project.min_province_px:
+            self._context.project.min_province_px = value
+            self._notify_project_modified(ProjectAttribute.min_province_px)
 
     def set_province_jagged_land_amplitude(self, value: int | float) -> None:
         if value != self._context.project.province_jagged_land_amplitude:
