@@ -238,6 +238,7 @@ def generate_province_map(
                 density=terr_density, density_strength=terr_density_strength,
                 amplitude_factor=amplitude_factor,
                 jagged_style=project.jagged_style,
+                join_mask=terr_mask,
             )
 
             # Tag each province with its parent territory, and move the centroids

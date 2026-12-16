@@ -10,6 +10,7 @@ from opengs_maptool.controllers.progress_controller import ProgressController
 from opengs_maptool.logic.numb_gen import NumberSeries
 from opengs_maptool.logic.utils import (
     clear_used_colors, extract_masks, create_region_map, combine_maps,
+    repair_cross_component_leaks,
 )
 import opengs_maptool.logic.datastructure as ds
 from opengs_maptool.simple_types import TabName
@@ -67,6 +68,16 @@ def generate_territory_map(
         sea_points = project.oceanic_territory_density
         has_sea = sea_points > 0 and project.land_image is not None
 
+        # Small islands get no seed of their own (see _seed_empty_components).
+        def _island_min_px(fill_mask, points: int) -> int:
+            if points <= 0 or fill_mask is None:
+                return 1
+            avg_area = float(fill_mask.sum()) / points
+            return max(1, int(avg_area * config.TERRITORY_ISLAND_SEED_MIN_SHARE))
+
+        land_island_min_px = _island_min_px(masks.land_fill, land_points)
+        sea_island_min_px = _island_min_px(masks.sea_fill, sea_points)
+
 
     with progress_controller.execute_phase(phase3) as sub_progress3:
         land_map, land_meta, next_index = create_region_map(
@@ -76,6 +87,8 @@ def generate_territory_map(
             density=density_arr, density_strength=density_strength,
             amplitude_factor=land_amplitude_factor,
             jagged_style=project.jagged_style,
+            join_mask=masks.land_mask,
+            min_component_seed_px=land_island_min_px,
         )
 
     with progress_controller.execute_phase(phase4) as sub_progress4:
@@ -91,6 +104,8 @@ def generate_territory_map(
                 density=sea_density, density_strength=sea_density_strength,
                 amplitude_factor=ocean_amplitude_factor,
                 jagged_style=project.jagged_style,
+                join_mask=masks.sea_mask,
+                min_component_seed_px=sea_island_min_px,
             )
         else:
             # Consume sub_progress4 (which surprisingly isn't nededed) to keep the progress bar moving
@@ -104,6 +119,12 @@ def generate_territory_map(
             land_map, sea_map, metadata, masks.land_mask, masks.sea_mask,
             sub_progress5,
         )
+
+        # A border pixel inside a narrow strait can pick a region of the other
+        # shore. Keep every landmass to the regions that own it (or to a single
+        # exclave region when it is too small for one of its own).
+        repair_cross_component_leaks(combined_pmap, masks.land_mask)
+        repair_cross_component_leaks(combined_pmap, masks.sea_mask)
 
     with progress_controller.execute_phase(phase6):
         # Is instant, sub-steps are not worth it
