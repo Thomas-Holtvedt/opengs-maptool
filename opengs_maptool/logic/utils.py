@@ -379,6 +379,39 @@ def _remove_enclaves(pmap: ds.RegionPixelMap, mask: ds.BooleanMaskMap, progress_
         pmap[wy0:wy1, wx0:wx1] = sub
 
 
+def _seed_empty_components(
+        mask: ds.BooleanMaskMap, seeds: list[ds.IntCoordinate],
+    ) -> list[ds.IntCoordinate]:
+    """Give every connected component of the mask at least one seed.
+
+    Islands are separate components of a territory's land. A component without
+    a seed used to be filled from the nearest assigned pixel — usually a
+    province on the mainland — which left that province split in two, with one
+    piece on the island.
+    """
+    if not seeds or not mask.any():
+        return seeds
+
+    labeled, num_components = ndlabel(mask)
+    if num_components <= 1:
+        return seeds
+
+    seeds_arr = np.array(seeds, dtype=np.intp)
+    seeded = np.zeros(num_components + 1, dtype=bool)
+    seeded[np.unique(labeled[seeds_arr[:, 1], seeds_arr[:, 0]])] = True
+    seeded[0] = True
+    empty = np.flatnonzero(~seeded)
+    if empty.size == 0:
+        return seeds
+
+    # One pixel per seedless component: the first one in row-major order, so
+    # the result stays deterministic.
+    pixels = np.flatnonzero(np.isin(labeled, empty).ravel())
+    _, first = np.unique(labeled.ravel()[pixels], return_index=True)
+    ys, xs = np.unravel_index(pixels[first], mask.shape)
+    return [*seeds, *((int(x), int(y)) for x, y in zip(xs, ys))]
+
+
 def region_windows(pmap: ds.RegionPixelMap) -> dict[int, tuple[int, int, int, int]]:
     """Bounding box per region id as {id: (y0, y1, x0, x1)}.
 
@@ -402,6 +435,94 @@ def region_windows(pmap: ds.RegionPixelMap) -> dict[int, tuple[int, int, int, in
             window[0].start, window[0].stop, window[1].start, window[1].stop
         )
     return windows
+
+
+def fill_unassigned(pmap: ds.RegionPixelMap, mask: ds.BooleanMaskMap) -> int:
+    """Assign every remaining mask pixel from its nearest assigned neighbour."""
+    missing = mask & (pmap < 0)
+    if not missing.any() or not (pmap >= 0).any():
+        return 0
+    _, (ny, nx) = distance_transform_edt(pmap < 0, return_indices=True)
+    pmap[missing] = pmap[ny[missing], nx[missing]]
+    return int(missing.sum())
+
+
+def repair_region_fragments(
+        pmap: ds.RegionPixelMap, progress_controller: ProgressController | None = None,
+        type_by_index: dict[int, str] | None = None,
+    ) -> int:
+    """Give every disconnected piece of a region back to a neighbouring region.
+
+    Enclave removal inside create_region_map cannot see fragments created later:
+    lake provinces are merged in afterwards, and border assignment happens per
+    territory. This runs once on the finished map, keeps the largest piece of
+    each region and hands every orphan piece to the neighbour that surrounds it.
+
+    type_by_index ({region index: province type}) keeps a piece on its own side
+    of the coast: a land piece is handed to a land neighbour even when the sea
+    shares more of its border. Only when there is no same-type neighbour at all
+    does the piece go to whoever surrounds it. Returns the number of pieces that
+    were reassigned.
+    """
+    if not (pmap >= 0).any():
+        return 0
+
+    # Handing a piece to a neighbour can split that neighbour if it had already
+    # been cleaned in this pass, so repeat until nothing moves (1-3 rounds).
+    total = 0
+    for _ in range(4):
+        moved = _repair_region_fragments_once(pmap, progress_controller, type_by_index)
+        total += moved
+        if moved == 0:
+            break
+    fill_unassigned(pmap, pmap >= 0)
+    return total
+
+
+def _repair_region_fragments_once(
+        pmap: ds.RegionPixelMap, progress_controller: ProgressController | None = None,
+        type_by_index: dict[int, str] | None = None,
+    ) -> int:
+    """One pass of repair_region_fragments; returns the number of pieces moved."""
+    reassigned = 0
+    for rid, (y0, y1, x0, x1) in (progress_controller or NULL_PROGRESS).track_iteration(
+            list(region_windows(pmap).items())):
+        view = pmap[y0:y1, x0:x1]
+        region_mask = view == rid
+        labeled, n = ndlabel(region_mask)
+        if n <= 1:
+            continue
+        sizes = np.bincount(labeled.ravel())[1:]
+        largest = int(sizes.argmax()) + 1
+        for comp in range(1, n + 1):
+            if comp == largest:
+                continue
+            piece = labeled == comp
+            if not piece.any():
+                continue
+            # Vote among the four neighbours of the piece for a new owner.
+            candidates = np.concatenate([
+                view[1:, :][piece[:-1, :]],
+                view[:-1, :][piece[1:, :]],
+                view[:, 1:][piece[:, :-1]],
+                view[:, :-1][piece[:, 1:]],
+            ])
+            candidates = candidates[(candidates >= 0) & (candidates != rid)]
+            if type_by_index is not None and candidates.size:
+                rid_type = type_by_index.get(rid)
+                values = np.unique(candidates)
+                same_type = np.array(
+                    [type_by_index.get(int(v)) == rid_type for v in values], dtype=bool,
+                )
+                if same_type.any():
+                    candidates = candidates[np.isin(candidates, values[same_type])]
+            if candidates.size:
+                values, counts = np.unique(candidates, return_counts=True)
+                view[piece] = int(values[counts.argmax()])
+                reassigned += 1
+            else:
+                view[piece] = -1
+    return reassigned
 
 
 def assign_regions(
@@ -764,6 +885,11 @@ def create_region_map(
                 progress_controller=lloyd_progress,
                 iterations=config.LLOYD_ITERATIONS,
             )
+
+        # Lloyd relaxation can leave a small island component seedless, and
+        # seedless components were filled from the nearest pixel across the
+        # water. Every component gets a seed of its own instead.
+        seeds = _seed_empty_components(fill_mask, seeds)
 
     with progress_controller.execute_phase(assign_phase) as assign_progress:
         pmap = assign_regions(
