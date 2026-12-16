@@ -448,6 +448,26 @@ project.save [--path PATH]
 
 ## Province
 
+### `province.borders.export`
+
+Exports the province borders as GeoJSON MultiPolygons.
+
+**Usage**
+
+```text
+province.borders.export <path>
+```
+
+**Arguments**
+
+#### `<path>`
+
+- Type: `str`
+- Required positional argument
+- Description: The path to export the province borders to as GeoJSON.
+
+---
+
 ### `province.definitions.export`
 
 Exports province definitions. Accepted formats: JSON, CSV, YAML, XML.
@@ -581,6 +601,26 @@ province.land_density.set <value>
 - Type: `int`
 - Required positional argument
 - Description: The land density to set for territories.
+
+---
+
+### `province.min_size.set`
+
+Sets the pixel size below which generated provinces are merged away.
+
+**Usage**
+
+```text
+province.min_size.set <value>
+```
+
+**Arguments**
+
+#### `<value>`
+
+- Type: `int`
+- Required positional argument
+- Description: Provinces smaller than this many pixels are merged into a neighbour when generating provinces. 0 turns it off.
 
 ---
 

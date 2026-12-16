@@ -10,7 +10,7 @@ import opengs_maptool.config as config
 import opengs_maptool.logic.datastructure as ds
 from opengs_maptool.logic.export_module import (
     export_image, export_territory_definitions, export_territory_history,
-    export_province_definitions, ExportFormat,
+    export_province_definitions, export_border_geojson, ExportFormat,
 )
 from opengs_maptool.logic.territory_generator import generate_territory_map
 from opengs_maptool.logic.province_generator import generate_province_map
@@ -85,6 +85,18 @@ def cmd_province_definitions_export(context: ApplicationContext, path: str) -> C
     except (ValueError, Exception) as error:
         return CommandResponse(f"Failed exporting province definitions: {str(error)}", MessageType.ERROR)
 
+@register_command("province.borders.export", args=[
+    CommandArgSpec("path", arg_type=str, description="The path to export the province borders to as GeoJSON."),
+])
+def cmd_province_borders_export(context: ApplicationContext, path: str) -> CommandResponse:
+    """Exports the province borders as GeoJSON MultiPolygons."""
+    try:
+        export_border_geojson(context.project, path)
+        return CommandResponse(f"Exported province borders to {path}.", MessageType.NORMAL)
+    except Exception as error:
+        return CommandResponse(f"Failed exporting province borders: {str(error)}", MessageType.ERROR)
+
+
 @register_command("territory.history.export", args=[
     CommandArgSpec("path", arg_type=str, description="The path to export the territory history to. Format is automatically detected"),
 ])
@@ -146,6 +158,20 @@ def cmd_province_density_strength_set(context: ApplicationContext, factor: float
     """Sets province density strength."""
     context.project_controller.set_province_density_strength(factor)
     return CommandResponse(f"Province density strength set to {factor}.", MessageType.NORMAL)
+
+
+@register_command("province.min_size.set", args=[
+    CommandArgSpec(
+        "value", arg_type=int,
+        description="Provinces smaller than this many pixels are merged into a neighbour when generating provinces. 0 turns it off.",
+    ),
+])
+def cmd_province_min_size_set(context: ApplicationContext, value: int) -> CommandResponse:
+    """Sets the pixel size below which generated provinces are merged away."""
+    if value < 0:
+        return CommandResponse("The minimum province size cannot be negative.", MessageType.ERROR)
+    context.project_controller.set_min_province_px(value)
+    return CommandResponse(f"Minimum province size set to {value} px.", MessageType.NORMAL)
 
 
 @register_command("border.style.set", args=[

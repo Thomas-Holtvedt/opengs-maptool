@@ -404,6 +404,131 @@ def region_windows(pmap: ds.RegionPixelMap) -> dict[int, tuple[int, int, int, in
     return windows
 
 
+def region_border_lengths(
+        pmap: ds.RegionPixelMap, mask: ds.BooleanMaskMap | None = None,
+    ) -> dict[tuple[int, int], int]:
+    """Pixels of shared border per pair of adjacent region ids.
+
+    Both directions are counted: left/right and top/bottom. A pair that only
+    meets horizontally (one province above the other) would otherwise be
+    missing from the graph.
+    """
+    counts: dict[tuple[int, int], int] = {}
+    # Pack a pair into one int so np.unique can count duplicates. The offset
+    # must be computed once: pmap.max() over the whole map per pair was the
+    # slow part of this function.
+    offset = int(pmap.max()) + 2
+    for left, right, keep in (
+        (pmap[:, :-1], pmap[:, 1:], mask[:, :-1] & mask[:, 1:] if mask is not None else None),
+        (pmap[:-1, :], pmap[1:, :], mask[:-1, :] & mask[1:, :] if mask is not None else None),
+    ):
+        sel = (left >= 0) & (right >= 0) & (left != right)
+        if keep is not None:
+            sel &= keep
+        if not sel.any():
+            continue
+        pairs = np.column_stack((left[sel], right[sel]))
+        pairs.sort(axis=1)
+        key = pairs[:, 0].astype(np.int64) * offset + pairs[:, 1]
+        unique, pair_counts = np.unique(key, return_counts=True)
+        for packed, px in zip(unique.tolist(), pair_counts.tolist()):
+            left_id, right_id = packed // offset, packed % offset
+            counts[(left_id, right_id)] = counts.get((left_id, right_id), 0) + px
+    return counts
+
+
+def merge_small_regions(
+        pmap: ds.RegionPixelMap, min_pixels: int,
+        progress_controller: ProgressController | None = None,
+        max_passes: int = 4,
+        type_by_index: dict[int, str] | None = None,
+    ) -> int:
+    """Merge regions below min_pixels into the neighbour sharing most border.
+
+    Sliver provinces are usually an artefact of the border noise rather than a
+    meaningful region, and they are unusable in a game. Returns how many
+    regions were merged away.
+
+    type_by_index ({region index: province type}) keeps a region from being
+    merged across the coast or into a lake: an island province surrounded by
+    the sea has no land neighbour to merge into and is kept as it is.
+    """
+    if min_pixels <= 0 or not (pmap >= 0).any():
+        return 0
+
+    merged = 0
+    for _ in range(max_passes):
+        valid = pmap >= 0
+        ids, counts = np.unique(pmap[valid], return_counts=True)
+        small = ids[counts < min_pixels]
+        if small.size == 0:
+            break
+
+        borders = region_border_lengths(pmap, valid)
+        neighbour_weights: dict[int, list[tuple[int, int]]] = {}
+        for (left, right), px in borders.items():
+            if type_by_index is not None:
+                left_type, right_type = type_by_index.get(left), type_by_index.get(right)
+                if left_type is None or left_type != right_type:
+                    continue  # never across the coast or between land and lake
+            neighbour_weights.setdefault(left, []).append((px, right))
+            neighbour_weights.setdefault(right, []).append((px, left))
+
+        changed = False
+        for rid in small.tolist():
+            options = neighbour_weights.get(int(rid))
+            if not options:
+                continue
+            _, target = max(options)
+            target = int(target)
+            if (pmap == target).any():
+                pmap[pmap == rid] = target
+                merged += 1
+                changed = True
+        if not changed:
+            break
+
+    if merged and progress_controller is not None:
+        progress_controller.track_iteration(range(merged))
+    return merged
+
+
+def province_adjacency(
+        pmap: ds.RegionPixelMap, id_by_index: dict[int, str],
+        land_mask: ds.BooleanMaskMap | None = None,
+    ) -> dict[str, dict[str, Any]]:
+    """Border graph for a finished province map, keyed by province id.
+
+    Returns {province_id: {"neighbours": {other_id: border_px}, "coastal": bool}},
+    where coastal means the province touches at least one pixel that is not land.
+    """
+    borders = region_border_lengths(pmap)
+    result: dict[str, dict[str, Any]] = {
+        province_id: {"neighbours": {}, "coastal": False}
+        for province_id in id_by_index.values()
+    }
+
+    for (left, right), px in borders.items():
+        left_id = id_by_index.get(left)
+        right_id = id_by_index.get(right)
+        if left_id is None or right_id is None:
+            continue
+        result[left_id]["neighbours"][right_id] = result[left_id]["neighbours"].get(right_id, 0) + px
+        result[right_id]["neighbours"][left_id] = result[right_id]["neighbours"].get(left_id, 0) + px
+
+    if land_mask is not None:
+        from scipy.ndimage import binary_dilation
+        # A province is coastal when one of its pixels sits next to a sea pixel.
+        sea_next_to_land = binary_dilation(~land_mask, iterations=1) & land_mask
+        touching = np.unique(pmap[sea_next_to_land & (pmap >= 0)])
+        for index in touching.tolist():
+            province_id = id_by_index.get(int(index))
+            if province_id is not None:
+                result[province_id]["coastal"] = True
+
+    return result
+
+
 def assign_regions(
         mask: ds.BooleanMaskMap, seeds: list[ds.IntCoordinate], start_index: int,
         progress_controller: ProgressController, amplitude_factor=0.0,

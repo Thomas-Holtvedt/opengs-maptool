@@ -24,7 +24,7 @@ from opengs_maptool.logic.density_generator import (
 )
 from opengs_maptool.logic.export_module import (
     export_image, export_territory_definitions, export_territory_history,
-    export_province_definitions, ExportFormat
+    export_province_definitions, export_border_geojson, ExportFormat
 )
 from opengs_maptool.logic.land_actions import get_land_informations
 from opengs_maptool.logic.territory_generator import generate_territory_map
@@ -35,7 +35,7 @@ from opengs_maptool.ui.buttons import (
     create_button, create_checkbox, create_slider, ColorPickerButton
 )
 from opengs_maptool.ui.file_dialogs import (
-    pick_open_image, pick_save_data, pick_save_image
+    pick_open_image, pick_save_data, pick_save_geojson, pick_save_image
 )
 from opengs_maptool.ui.modals.error_modal import ErrorModal
 from opengs_maptool.ui.notifications.notification_manager import NotificationManager
@@ -184,6 +184,17 @@ class LeftPanel(QWidget):
                 config.DENSITY_STRENGTH_STEP,
                 self._context.project_controller.set_province_density_strength,
                 1 / config.DENSITY_STRENGTH_DIVISOR,
+            ),
+            (
+                TabName.PROVINCE,
+                ProjectAttribute.min_province_px,
+                "Merge Provinces Smaller Than:",
+                config.MIN_PROVINCE_PX_MIN,
+                config.MIN_PROVINCE_PX_MAX,
+                config.MIN_PROVINCE_PX_TICK,
+                config.MIN_PROVINCE_PX_STEP,
+                self._context.project_controller.set_min_province_px,
+                None,
             ),
             (
                 TabName.PROVINCE,
@@ -634,6 +645,14 @@ class LeftPanel(QWidget):
         )
         self._register_export_button(ProjectAttribute.province_data, btn_export_province_definitions)
 
+        # Export province borders as GeoJSON (vector outlines for GIS tools)
+        btn_export_province_borders = create_button(
+            actions_layout,
+            "Export Province Borders (GeoJSON)",
+            self._export_province_borders,
+        )
+        self._register_export_button(ProjectAttribute.province_data, btn_export_province_borders)
+
         actions_group.setLayout(actions_layout)
         self._content_layout.addWidget(actions_group)
 
@@ -666,6 +685,13 @@ class LeftPanel(QWidget):
             return
 
         export_image(path, image, data, raise_on_error=False)
+
+    def _export_province_borders(self) -> None:
+        path = pick_save_geojson(self, "Export Province Borders")
+        if not path:
+            return
+
+        export_border_geojson(self._context.project, path)
 
     def _export_project_data(self, project, exporter_function: Callable[[Project, str, ExportFormat], None], title):
         path, fmt = pick_save_data(self, title)
@@ -755,6 +781,7 @@ class LeftPanel(QWidget):
             ProjectAttribute.province_jagged_land_amplitude,
             ProjectAttribute.province_jagged_ocean_amplitude,
             ProjectAttribute.jagged_style,
+            ProjectAttribute.min_province_px,
         }:
             self._refresh_tab_view(TabName.PROVINCE, update_images=False)
 
