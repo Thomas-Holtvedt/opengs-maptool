@@ -47,7 +47,7 @@ def generate_territory_map(
     # Pretty much instant, sub-steps are not worth it
     with progress_controller.execute_phase(phase1):
         project = task_ctx.project
-        clear_used_colors()
+        clear_used_colors(project.land_color, project.ocean_color, project.lake_color)
         masks = extract_masks(project)
 
         series = NumberSeries(

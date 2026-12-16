@@ -20,8 +20,15 @@ MAX_LLOYD_SAMPLE = 100_000
 used_colors = set()
 
 
-def clear_used_colors() -> None:
+def clear_used_colors(*reserved: ds.ColorTuple) -> None:
+    """Reset the region colour pool.
+
+    Colours passed here are never handed out to a region. Generation reserves
+    the map's land/ocean/lake colours, so no province can end up drawn in the
+    sea colour and keying a map by colour stays unambiguous.
+    """
     used_colors.clear()
+    used_colors.update(tuple(int(channel) for channel in colour) for colour in reserved)
 
 
 def color_from_id(index: int, region_type: ds.RegionType) -> ds.ColorTuple:

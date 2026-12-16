@@ -45,7 +45,7 @@ def generate_province_map(
 
     with progress_controller.execute_phase(phase1):
         project = task_ctx.project
-        clear_used_colors()
+        clear_used_colors(project.land_color, project.ocean_color, project.lake_color)
 
         # See can check above for type hints
         territory_pmap: ds.RegionPixelMap = project.territory_pmap
