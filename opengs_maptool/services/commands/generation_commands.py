@@ -187,6 +187,20 @@ def cmd_province_min_size_set(context: ApplicationContext, value: int) -> Comman
     return CommandResponse(f"Minimum province size set to {value} px.", MessageType.NORMAL)
 
 
+@register_command("region.growth.set", args=[
+    CommandArgSpec(
+        "mode", arg_type=str,
+        description="Region growth mode: 'geodesic' (borders follow terrain, default here) or 'voronoi'.",
+    ),
+])
+def cmd_region_growth_set(context: ApplicationContext, mode: str) -> CommandResponse:
+    """Sets how regions grow: geodesic follows the terrain, voronoi takes nearest seed."""
+    if mode not in ("geodesic", "voronoi"):
+        return CommandResponse(f"Unknown growth mode '{mode}'. Use 'geodesic' or 'voronoi'.", MessageType.ERROR)
+    config.REGION_GROWTH = mode
+    return CommandResponse(f"Region growth mode set to {mode}.", MessageType.NORMAL)
+
+
 @register_command("border.style.set", args=[
     CommandArgSpec(
         "style", arg_type=str,
