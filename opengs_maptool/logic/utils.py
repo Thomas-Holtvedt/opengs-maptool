@@ -593,11 +593,21 @@ def combine_maps(
             combined[sm] = sea_map[sm]
 
     with progress_controller.execute_phase(distance_transform_phase):
-        if (combined >= 0).any():
+        # Absorb the gaps left inside a kind (boundary lines, the odd hole) from
+        # the nearest region. A kind that produced no regions at all — the sea
+        # when the ocean sliders are 0 — must stay empty instead of being handed
+        # to the nearest land region.
+        fillable = np.zeros((h, w), dtype=bool)
+        if land_map is not None and (land_map >= 0).any():
+            fillable |= land_mask
+        if sea_map is not None and (sea_map >= 0).any():
+            fillable |= sea_mask
+
+        missing = fillable & (combined < 0)
+        if missing.any() and (combined >= 0).any():
             valid = combined >= 0
             _, (ny, nx) = distance_transform_edt(~valid, return_indices=True) # Standard t: 0.58s
 
-            missing = combined < 0
             combined[missing] = combined[ny[missing], nx[missing]]
 
     with progress_controller.execute_phase(color_assignment_phase):
