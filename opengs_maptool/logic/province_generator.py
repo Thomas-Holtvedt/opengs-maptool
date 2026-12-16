@@ -265,6 +265,12 @@ def generate_province_map(
         # Step 1: Render province output map
         with sub_progress5.execute_phase(render_phase):
             out = np.zeros((map_h, map_w, 3), np.uint8)
+            # Pixels no province claimed (an empty sea, or the land when there
+            # are no land provinces) keep the map's own colour instead of black.
+            if masks.land_mask is not None:
+                out[masks.land_mask] = project.land_color
+            if masks.sea_mask is not None:
+                out[masks.sea_mask] = project.ocean_color
             if all_metadata and start_index > 0:
                 color_lut = np.zeros((start_index, 3), np.uint8)
                 for d in all_metadata:

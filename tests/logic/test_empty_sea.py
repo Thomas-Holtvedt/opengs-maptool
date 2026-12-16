@@ -85,6 +85,23 @@ def test_no_regions_at_all_leaves_the_map_empty():
     assert (combined < 0).all()
 
 
+def test_unclaimed_pixels_keep_the_map_colours():
+    land_mask, sea_mask = _halves()
+    land_map = np.full(land_mask.shape, -1, np.int32)
+    land_map[:, : land_mask.shape[1] // 2] = 0
+    sea_map = np.full(sea_mask.shape, -1, np.int32)
+
+    image, combined = combine_maps(
+        land_map, sea_map, _metadata(1), land_mask, sea_mask, ProgressController("test"),
+        land_color=(122, 122, 122), sea_color=(5, 20, 18),
+    )
+
+    pixels = np.array(image.convert("RGB"))
+    assert (combined[sea_mask] < 0).all()
+    assert np.all(pixels[sea_mask] == (5, 20, 18)), "the empty sea should keep the ocean colour"
+    assert np.all(pixels[:, 1: land_mask.shape[1] // 2] == (10, 20, 30)), "the land region colour"
+
+
 def _write_inputs(tmp_path):
     land = np.zeros((200, 300, 4), np.uint8)
     land[:, :] = (*config.DEFAULT_OCEAN_COLOR, 255)
@@ -136,20 +153,23 @@ def test_the_sea_only_holds_the_ocean_regions_that_were_asked_for(
     )
     project = context.project
     sea = masks.sea_mask
-    empty = np.zeros((int(sea.sum()), 3), np.uint8)
+    ocean = np.array(project.ocean_color, np.uint8)
 
     provinces = np.array(project.province_image.convert("RGB"))
     territories = np.array(project.territory_image.convert("RGB"))
 
     if ocean_territories == 0:
-        assert np.array_equal(territories[sea], empty), "sea has territories"
+        assert (territories[sea] == ocean).all(), "an empty sea keeps the ocean colour"
     else:
         assert len({tuple(p) for p in territories[sea]}) > 1, "ocean territories are missing"
 
     if ocean_provinces == 0:
-        assert np.array_equal(provinces[sea], empty), "sea has provinces"
+        assert (provinces[sea] == ocean).all(), "an empty sea keeps the ocean colour"
     else:
         assert len({tuple(p) for p in provinces[sea]}) > 1, "ocean provinces are missing"
+
+    assert (territories[~sea] != ocean).any(), "the land is still drawn"
+    assert (provinces[~sea] != ocean).any(), "the land is still drawn"
 
 
 def test_zero_ocean_sliders_are_reachable_in_the_project(tmp_path):

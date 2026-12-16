@@ -563,8 +563,13 @@ def combine_maps(
         metadata: list[ds.RegionMetadata],
         land_mask: ds.BooleanMaskMap, sea_mask: ds.BooleanMaskMap,
         progress_controller: ProgressController,
+        land_color: ds.ColorTuple | None = None, sea_color: ds.ColorTuple | None = None,
     ) -> tuple[ds.TerritoryImage, ds.RegionPixelMap]:
-    """Merge land/sea maps into RGB image. Returns (image, combined_pmap)."""
+    """Merge land/sea maps into RGB image. Returns (image, combined_pmap).
+
+    land_color/sea_color paint the pixels no region claimed — an empty sea keeps
+    the map's ocean colour instead of turning black.
+    """
 
     """
     A test run (23 July 2026) with default settings gave roughly the following distribution of time
@@ -612,6 +617,10 @@ def combine_maps(
 
     with progress_controller.execute_phase(color_assignment_phase):
         out = np.zeros((h, w, 3), np.uint8)
+        if land_color is not None:
+            out[land_mask] = land_color
+        if sea_color is not None:
+            out[sea_mask] = sea_color
 
         if metadata:
             color_lut = np.zeros((len(metadata), 3), np.uint8)

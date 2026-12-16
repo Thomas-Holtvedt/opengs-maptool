@@ -103,6 +103,7 @@ def generate_territory_map(
         territory_image, combined_pmap = combine_maps(
             land_map, sea_map, metadata, masks.land_mask, masks.sea_mask,
             sub_progress5,
+            land_color=project.land_color, sea_color=project.ocean_color,
         )
 
     with progress_controller.execute_phase(phase6):
