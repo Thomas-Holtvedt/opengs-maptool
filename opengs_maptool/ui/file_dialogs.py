@@ -26,6 +26,11 @@ DATA_FILTERS = (
     "All Files (*)"
 )
 
+GEOJSON_FILTERS = (
+    "GeoJSON Files (*.geojson);;"
+    "All Files (*)"
+)
+
 PROJECT_FILTERS = (
     "OpenGS Map Files (*.gsmap);;"
     "ZIP Files (*.zip);;"
@@ -140,6 +145,12 @@ def pick_save_image(parent, title):
 def pick_save_project(parent, title):
     """Open save dialog for project files and return path with proper extension."""
     path, _ = _run_save_dialog(parent, title, PROJECT_FILTERS)
+    return path
+
+
+def pick_save_geojson(parent, title):
+    """Open save dialog for GeoJSON files and return the path."""
+    path, _ = _run_save_dialog(parent, title, GEOJSON_FILTERS)
     return path
 
 
