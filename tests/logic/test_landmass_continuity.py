@@ -19,13 +19,14 @@ from opengs_maptool.context import ApplicationContext
 from opengs_maptool.controllers.progress_controller import NULL_PROGRESS, ProgressController
 from opengs_maptool.logic import datastructure as ds
 from opengs_maptool.logic.numb_gen import NumberSeries
+from opengs_maptool.logic.province_generator import generate_province_map
 from opengs_maptool.logic.territory_generator import generate_territory_map
 from opengs_maptool.logic.utils import (
     _seed_empty_components, clear_used_colors, create_region_map,
     lloyd_relaxation, repair_cross_component_leaks,
 )
 
-from tests.logic.test_fragment_repair import EXAMPLE_INPUT
+from tests.logic.test_fragment_repair import EXAMPLE_INPUT, _pieces
 
 
 def test_lloyd_keeps_seeds_on_their_own_landmass():
@@ -212,3 +213,64 @@ def test_territories_keep_islands_together(tmp_path):
             assert not stray, f"landmass {mass} has stray pieces of other territories: {stray}"
         else:
             assert len(on_mass) == 1, f"landmass {mass} is split between exclaves: {on_mass}"
+
+
+def test_closed_sea_gets_its_own_provinces(tmp_path):
+    """A sea cut off by land must not end up inside a province of the open sea.
+
+    The Caspian used to be coloured as one Mediterranean province: the sea
+    territory of the open ocean reached across the land, and province seeds
+    were assigned over that territory's whole window regardless of the water
+    in between.
+    """
+    from PIL import Image
+
+    context = ApplicationContext()
+    project = context.project
+    ocean = tuple(project.ocean_color)
+    land = tuple(project.land_color)
+    height, width = 300, 420
+    yy, xx = np.mgrid[0:height, 0:width]
+    img = np.empty((height, width, 3), np.uint8)
+    img[:] = land
+    img[:, :80] = ocean
+    closed = ((xx - 270) / 70.0) ** 2 + ((yy - 150) / 55.0) ** 2 <= 1
+    img[closed] = ocean
+
+    Image.fromarray(img).save(tmp_path / "land.png")
+    Image.fromarray(np.full((height, width, 3), 255, np.uint8)).save(tmp_path / "density.png")
+    Image.fromarray(np.full((height, width, 3), 255, np.uint8)).save(tmp_path / "boundary.png")
+    Image.fromarray(np.full((height, width, 3), (255, 129, 66), np.uint8)).save(tmp_path / "terrain.png")
+    assert context.import_service.import_land_image(str(tmp_path / "land.png")) is None
+    assert context.import_service.import_density_image(str(tmp_path / "density.png")) is None
+    assert context.import_service.import_boundary_image(str(tmp_path / "boundary.png")) is None
+    assert context.import_service.import_terrain_image(str(tmp_path / "terrain.png")) is None
+
+    project.land_territory_density, project.oceanic_territory_density = 30, 6
+    project.land_province_density, project.oceanic_province_density = 300, 60
+    generate_territory_map(context, ProgressController("territories"))
+    generate_province_map(context, ProgressController("provinces"))
+
+    sea = np.all(img == np.array(ocean), axis=2)
+    sea_parts, sea_parts_n = ndlabel(sea)
+    assert sea_parts_n == 2, "the map should have an open ocean and one closed sea"
+
+    image = np.array(project.province_image.convert("RGB"))
+    provinces = np.unique(image.reshape(-1, 3), axis=0)
+    split = [
+        tuple(c) for c in provinces
+        if _pieces(np.all(image == c, axis=2)) > 1
+    ]
+    assert not split, f"{len(split)} provinces are split"
+    spanning = [
+        tuple(c) for c in provinces
+        if len(set(sea_parts[np.all(image == c, axis=2)].tolist()) - {0}) > 1
+    ]
+    assert not spanning, f"provinces span an open ocean and a closed sea: {spanning}"
+
+    closed_sea_colours = np.unique(image[sea_parts == 2], axis=0)
+    assert len(closed_sea_colours) >= 1
+    for colour in closed_sea_colours:
+        assert not np.all(image[sea_parts == 1] == colour, axis=1).any(), (
+            "a closed sea province also holds pixels of the open ocean"
+        )
