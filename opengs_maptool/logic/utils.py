@@ -79,6 +79,7 @@ def lloyd_relaxation(
         mask: ds.BooleanMaskMap, point_seeds: list[ds.IntCoordinate],
         progress_controller: ProgressController, rng_seed: int | None = None,
         iterations: int = 4,
+        join_mask: ds.BooleanMaskMap | None = None,
     ) -> list[ds.IntCoordinate]:
     """
     Improve seed placement by iteratively moving each seed to the centroid
@@ -105,37 +106,79 @@ def lloyd_relaxation(
         # iteration, so the cap follows the seed count instead of always being
         # MAX_LLOYD_SAMPLE (which dominated small territories).
         sample_cap = min(MAX_LLOYD_SAMPLE, max(2048, 64 * len(point_seeds)))
-        if len(coords_xy) > sample_cap:
-            sample_idx = rng.choice(len(coords_xy), size=sample_cap, replace=False)
-            sample_xy = coords_xy[sample_idx]
-        else:
-            sample_xy = coords_xy
-
         seeds_arr = np.array(point_seeds, dtype=np.float32)
+
+        # The nearest seed on the flat map wins a pixel, so a coastal seed
+        # whose centroid lands on an island next door was pulled onto it. The
+        # island then held two seeds and was split between unrelated regions.
+        # With more than one landmass (islands, separate continents) every
+        # seed is relaxed inside its own landmass only. join_mask is the same
+        # "what is one landmass" mask _seed_empty_components uses, so boundary
+        # lines cutting the fill mask do not count as separation.
+        join = mask if join_mask is None else (mask | join_mask)
+        labeled, num_components = ndlabel(join)
+
+        groups: list[tuple[np.ndarray, np.ndarray]] | None = None
+        if num_components <= 1:
+            if len(coords_xy) > sample_cap:
+                sample_idx = rng.choice(len(coords_xy), size=sample_cap, replace=False)
+                sample_xy = coords_xy[sample_idx]
+            else:
+                sample_xy = coords_xy
+        else:
+            pixel_comp = labeled[coords_yx[:, 0], coords_yx[:, 1]]
+            seed_y = seeds_arr[:, 1].astype(np.intp).clip(0, mask.shape[0] - 1)
+            seed_x = seeds_arr[:, 0].astype(np.intp).clip(0, mask.shape[1] - 1)
+            seed_comp = labeled[seed_y, seed_x]
+            groups = []
+            total_px = len(coords_xy)
+            for comp in np.unique(pixel_comp):
+                if comp <= 0:
+                    continue
+                seed_idx = np.flatnonzero(seed_comp == comp)
+                if seed_idx.size == 0:
+                    continue
+                comp_xy = coords_xy[pixel_comp == comp]
+                target = max(64 * seed_idx.size, int(sample_cap * len(comp_xy) / total_px))
+                target = min(len(comp_xy), target)
+                if len(comp_xy) > target:
+                    pick = rng.choice(len(comp_xy), size=target, replace=False)
+                    comp_xy = comp_xy[pick]
+                groups.append((comp_xy, seed_idx))
+
+    def _relax(sample: np.ndarray, seed_idx: np.ndarray) -> None:
+        local = seeds_arr[seed_idx]
+        tree = cKDTree(local)
+        _, cell_labels = tree.query(sample, k=1)
+
+        counts = np.bincount(cell_labels, minlength=len(local))
+        sum_x = np.bincount(cell_labels, weights=sample[:, 0], minlength=len(local))
+        sum_y = np.bincount(cell_labels, weights=sample[:, 1], minlength=len(local))
+
+        for i in range(len(local)):
+            if counts[i] <= 0:
+                local[i] = sample[rng.integers(0, len(sample))]
+                continue
+
+            cx = int(round(sum_x[i] / counts[i]))
+            cy = int(round(sum_y[i] / counts[i]))
+            cx = max(0, min(cx, mask.shape[1] - 1))
+            cy = max(0, min(cy, mask.shape[0] - 1))
+
+            if mask[cy, cx]:
+                local[i] = (cx, cy)
+        seeds_arr[seed_idx] = local
 
     with progress_controller.execute_phase(loop_phase) as loop_progress:
         wrapped_tracker_iterable = loop_progress.track_iteration(range(iterations))
-        for _ in wrapped_tracker_iterable:
-            tree = cKDTree(seeds_arr)
-            _, labels = tree.query(sample_xy, k=1)
-
-            counts = np.bincount(labels, minlength=len(seeds_arr))
-            sum_x = np.bincount(labels, weights=sample_xy[:, 0], minlength=len(seeds_arr))
-            sum_y = np.bincount(labels, weights=sample_xy[:, 1], minlength=len(seeds_arr))
-
-            for i in range(len(seeds_arr)):
-                if counts[i] <= 0:
-                    idx = rng.integers(0, len(sample_xy))
-                    seeds_arr[i] = sample_xy[idx]
-                    continue
-
-                cx = int(round(sum_x[i] / counts[i]))
-                cy = int(round(sum_y[i] / counts[i]))
-                cx = max(0, min(cx, mask.shape[1] - 1))
-                cy = max(0, min(cy, mask.shape[0] - 1))
-
-                if mask[cy, cx]:
-                    seeds_arr[i] = (cx, cy)
+        if groups is None:
+            all_idx = np.arange(len(seeds_arr))
+            for _ in wrapped_tracker_iterable:
+                _relax(sample_xy, all_idx)
+        else:
+            for _ in wrapped_tracker_iterable:
+                for comp_xy, seed_idx in groups:
+                    _relax(comp_xy, seed_idx)
 
     with progress_controller.execute_phase(finish_phase):
         point_seeds = [(int(x), int(y)) for x, y in seeds_arr]
@@ -379,6 +422,61 @@ def _remove_enclaves(pmap: ds.RegionPixelMap, mask: ds.BooleanMaskMap, progress_
         pmap[wy0:wy1, wx0:wx1] = sub
 
 
+def _seed_empty_components(
+        mask: ds.BooleanMaskMap, seeds: list[ds.IntCoordinate],
+        join_mask: ds.BooleanMaskMap | None = None,
+        min_pixels: int = 1,
+    ) -> list[ds.IntCoordinate]:
+    """Give every connected component of the mask at least one seed.
+
+    Islands are separate components of a territory's land. A component without
+    a seed used to be filled from the nearest assigned pixel — usually a
+    province on the mainland — which left that province split in two, with one
+    piece on the island.
+
+    join_mask is what counts as "the same landmass": boundary lines cut the
+    fill mask into pieces that are not islands, so callers pass the land mask
+    (fill mask plus its boundary pixels). Components are then real landmasses
+    and islands only, and a seed still only ever lands on a fill pixel.
+
+    min_pixels skips landmasses smaller than that many fill pixels: a speck of
+    an island is left to the nearest region (an exclave) instead of becoming
+    a region of its own, which would multiply the region count with the number
+    of tiny islands.
+    """
+    if not seeds or not mask.any():
+        return seeds
+
+    join = mask if join_mask is None else (mask | join_mask)
+    labeled, num_components = ndlabel(join)
+    if num_components <= 1:
+        return seeds
+
+    seeds_arr = np.array(seeds, dtype=np.intp)
+    seeded = np.zeros(num_components + 1, dtype=bool)
+    seeded[np.unique(labeled[seeds_arr[:, 1], seeds_arr[:, 0]])] = True
+    seeded[0] = True
+    empty = np.flatnonzero(~seeded)
+    if empty.size == 0:
+        return seeds
+
+    # One fill pixel per seedless landmass: the first one in row-major order,
+    # so the result stays deterministic.
+    flat = labeled.ravel()
+    in_mask = mask.ravel()
+    if min_pixels > 1:
+        comp_sizes = np.bincount(flat[in_mask], minlength=num_components + 1)
+        empty = empty[comp_sizes[empty] >= min_pixels]
+        if empty.size == 0:
+            return seeds
+    pixels = np.flatnonzero(in_mask & np.isin(flat, empty))
+    if pixels.size == 0:
+        return seeds
+    _, first = np.unique(flat[pixels], return_index=True)
+    ys, xs = np.unravel_index(pixels[first], mask.shape)
+    return [*seeds, *((int(x), int(y)) for x, y in zip(xs, ys))]
+
+
 def region_windows(pmap: ds.RegionPixelMap) -> dict[int, tuple[int, int, int, int]]:
     """Bounding box per region id as {id: (y0, y1, x0, x1)}.
 
@@ -402,6 +500,94 @@ def region_windows(pmap: ds.RegionPixelMap) -> dict[int, tuple[int, int, int, in
             window[0].start, window[0].stop, window[1].start, window[1].stop
         )
     return windows
+
+
+def fill_unassigned(pmap: ds.RegionPixelMap, mask: ds.BooleanMaskMap) -> int:
+    """Assign every remaining mask pixel from its nearest assigned neighbour."""
+    missing = mask & (pmap < 0)
+    if not missing.any() or not (pmap >= 0).any():
+        return 0
+    _, (ny, nx) = distance_transform_edt(pmap < 0, return_indices=True)
+    pmap[missing] = pmap[ny[missing], nx[missing]]
+    return int(missing.sum())
+
+
+def repair_region_fragments(
+        pmap: ds.RegionPixelMap, progress_controller: ProgressController | None = None,
+        type_by_index: dict[int, str] | None = None,
+    ) -> int:
+    """Give every disconnected piece of a region back to a neighbouring region.
+
+    Enclave removal inside create_region_map cannot see fragments created later:
+    lake provinces are merged in afterwards, and border assignment happens per
+    territory. This runs once on the finished map, keeps the largest piece of
+    each region and hands every orphan piece to the neighbour that surrounds it.
+
+    type_by_index ({region index: province type}) keeps a piece on its own side
+    of the coast: a land piece is handed to a land neighbour even when the sea
+    shares more of its border. Only when there is no same-type neighbour at all
+    does the piece go to whoever surrounds it. Returns the number of pieces that
+    were reassigned.
+    """
+    if not (pmap >= 0).any():
+        return 0
+
+    # Handing a piece to a neighbour can split that neighbour if it had already
+    # been cleaned in this pass, so repeat until nothing moves (1-3 rounds).
+    total = 0
+    for _ in range(4):
+        moved = _repair_region_fragments_once(pmap, progress_controller, type_by_index)
+        total += moved
+        if moved == 0:
+            break
+    fill_unassigned(pmap, pmap >= 0)
+    return total
+
+
+def _repair_region_fragments_once(
+        pmap: ds.RegionPixelMap, progress_controller: ProgressController | None = None,
+        type_by_index: dict[int, str] | None = None,
+    ) -> int:
+    """One pass of repair_region_fragments; returns the number of pieces moved."""
+    reassigned = 0
+    for rid, (y0, y1, x0, x1) in (progress_controller or NULL_PROGRESS).track_iteration(
+            list(region_windows(pmap).items())):
+        view = pmap[y0:y1, x0:x1]
+        region_mask = view == rid
+        labeled, n = ndlabel(region_mask)
+        if n <= 1:
+            continue
+        sizes = np.bincount(labeled.ravel())[1:]
+        largest = int(sizes.argmax()) + 1
+        for comp in range(1, n + 1):
+            if comp == largest:
+                continue
+            piece = labeled == comp
+            if not piece.any():
+                continue
+            # Vote among the four neighbours of the piece for a new owner.
+            candidates = np.concatenate([
+                view[1:, :][piece[:-1, :]],
+                view[:-1, :][piece[1:, :]],
+                view[:, 1:][piece[:, :-1]],
+                view[:, :-1][piece[:, 1:]],
+            ])
+            candidates = candidates[(candidates >= 0) & (candidates != rid)]
+            if type_by_index is not None and candidates.size:
+                rid_type = type_by_index.get(rid)
+                values = np.unique(candidates)
+                same_type = np.array(
+                    [type_by_index.get(int(v)) == rid_type for v in values], dtype=bool,
+                )
+                if same_type.any():
+                    candidates = candidates[np.isin(candidates, values[same_type])]
+            if candidates.size:
+                values, counts = np.unique(candidates, return_counts=True)
+                view[piece] = int(values[counts.argmax()])
+                reassigned += 1
+            else:
+                view[piece] = -1
+    return reassigned
 
 
 def assign_regions(
@@ -517,11 +703,28 @@ def assign_regions(
     with progress_controller.execute_phase(fallback_phase):
         unassigned = mask & (pmap < 0)
         if unassigned.any() and (pmap >= 0).any():
-            _, (ny, nx) = distance_transform_edt(
+            dist, (ny, nx) = distance_transform_edt(
                 pmap < 0, return_indices=True
             )
-            ua = unassigned
-            pmap[ua] = pmap[ny[ua], nx[ua]]
+            if num_components <= 1:
+                ua = unassigned
+                pmap[ua] = pmap[ny[ua], nx[ua]]
+            else:
+                # A landmass without a seed (a small island below the seed
+                # threshold) joins one region as a whole. Filling it pixel by
+                # pixel could split it between regions on opposite shores.
+                un_labeled, _ = ndlabel(unassigned)
+                flat_idx = np.flatnonzero(unassigned)
+                comps = un_labeled.ravel()[flat_idx]
+                order = np.argsort(dist.ravel()[flat_idx], kind="stable")
+                comps_sorted = comps[order]
+                first = np.unique(comps_sorted, return_index=True)[1]
+                width = pmap.shape[1]
+                for comp, pos in zip(comps_sorted[first], flat_idx[order][first]):
+                    y, x = divmod(int(pos), width)
+                    target = pmap[ny[y, x], nx[y, x]]
+                    if target >= 0:
+                        pmap[un_labeled == comp] = target
 
     # 5. Remove enclaves created by the border style
     with progress_controller.execute_phase(enclave_phase) as enclave_progress:
@@ -556,6 +759,77 @@ def assign_borders(pmap: ds.RegionPixelMap, border_mask: ds.BooleanMaskMap) -> N
     _, (ny, nx) = distance_transform_edt(~valid, return_indices=True)
     bm = border_mask
     pmap[bm] = pmap[ny[bm], nx[bm]]
+
+
+def repair_cross_component_leaks(
+        pmap: ds.RegionPixelMap, mask: ds.BooleanMaskMap,
+    ) -> int:
+    """Merge stray pieces of a region that sit on a landmass it does not own.
+
+    Border pixels pick the nearest region, and across a narrow strait that can
+    be a region of the other shore, leaving a few pixels of it on a landmass
+    that belongs to someone else. A landmass that is wholly an exclave of one
+    region (no region has its main body there) is left alone.
+
+    Returns the number of pixels reassigned.
+    """
+    labeled, num_components = ndlabel(mask)
+    if num_components < 2:
+        return 0
+
+    flat_comp = labeled.ravel()
+    flat_region = pmap.ravel()
+    valid = (flat_comp > 0) & (flat_region >= 0)
+    if not valid.any():
+        return 0
+
+    comp_vals = flat_comp[valid].astype(np.int64)
+    reg_vals = flat_region[valid].astype(np.int64)
+    region_bounds = int(reg_vals.max()) + 1
+
+    # Main component (landmass) of every region: the one holding most of it.
+    key = comp_vals * region_bounds + reg_vals
+    keys, counts = np.unique(key, return_counts=True)
+    p_comp = keys // region_bounds
+    p_reg = keys % region_bounds
+    order = np.lexsort((-counts, p_reg))
+    sorted_reg = p_reg[order]
+    first = np.r_[True, sorted_reg[1:] != sorted_reg[:-1]]
+    main_comp = np.full(region_bounds, -1, dtype=np.int64)
+    main_comp[sorted_reg[first]] = p_comp[order][first]
+
+    # A landmass with no region's main body is a whole exclave: keep it.
+    owned = np.zeros(num_components + 1, dtype=bool)
+    owned[main_comp[main_comp >= 0]] = True
+
+    pixel_main = np.full(flat_comp.shape, -1, dtype=np.int64)
+    pixel_main[valid] = main_comp[reg_vals]
+    leaked = valid & (flat_comp != pixel_main) & owned[flat_comp]
+    if not leaked.any():
+        return 0
+
+    leaked_y, leaked_x = np.nonzero(leaked.reshape(pmap.shape))
+    comp_of_leak = labeled[leaked_y, leaked_x]
+    moved = 0
+    for comp in np.unique(comp_of_leak):
+        sel = comp_of_leak == comp
+        comp_ys, comp_xs = np.nonzero(labeled == comp)
+        y0, y1 = comp_ys.min(), comp_ys.max() + 1
+        x0, x1 = comp_xs.min(), comp_xs.max() + 1
+        crop_labels = labeled[y0:y1, x0:x1]
+        local_owned = (crop_labels == comp) & (
+            pixel_main.reshape(pmap.shape)[y0:y1, x0:x1] == comp
+        )
+        if not local_owned.any():
+            continue
+        _, (ny, nx) = distance_transform_edt(~local_owned, return_indices=True)
+        ly = leaked_y[sel] - y0
+        lx = leaked_x[sel] - x0
+        sy = ny[ly, lx] + y0
+        sx = nx[ly, lx] + x0
+        pmap[leaked_y[sel], leaked_x[sel]] = pmap[sy, sx]
+        moved += int(sel.sum())
+    return moved
 
 
 def combine_maps(
@@ -698,6 +972,8 @@ def create_region_map(
         density: NDArray[Any] | None = None, density_strength: float = 1.0,
         amplitude_factor=0.0,
         jagged_style: str = config.JAGGED_STYLE_DEFAULT,
+        join_mask: ds.BooleanMaskMap | None = None,
+        min_component_seed_px: int = 1,
     ) -> tuple[ds.RegionPixelMap, list[ds.RegionMetadata], int]:
     """
     Unified region map creator for both provinces and territories.
@@ -749,6 +1025,8 @@ def create_region_map(
             border_mask = border_mask[y0:y1, x0:x1]
         if density is not None:
             density = density[y0:y1, x0:x1]
+        if join_mask is not None:
+            join_mask = join_mask[y0:y1, x0:x1]
 
         seeds = random_seeds(
             fill_mask, num_points, density=density, density_strength=density_strength
@@ -763,7 +1041,15 @@ def create_region_map(
                 mask=fill_mask, point_seeds=seeds,
                 progress_controller=lloyd_progress,
                 iterations=config.LLOYD_ITERATIONS,
+                join_mask=join_mask,
             )
+
+        # Lloyd relaxation can leave a small island component seedless, and
+        # seedless components were filled from the nearest pixel across the
+        # water. Every component gets a seed of its own instead.
+        seeds = _seed_empty_components(
+            fill_mask, seeds, join_mask, min_component_seed_px,
+        )
 
     with progress_controller.execute_phase(assign_phase) as assign_progress:
         pmap = assign_regions(
@@ -772,19 +1058,58 @@ def create_region_map(
         )
 
     with progress_controller.execute_phase(borders_phase) as borders_progress:
-        build_phase = borders_progress.add_phase(step_weight=100)
         assign_phase = borders_progress.add_phase(step_weight=900)
+        build_phase = borders_progress.add_phase(step_weight=100)
+
+        with borders_progress.execute_phase(assign_phase):
+            # A landmass with no seed at all (an island below
+            # min_component_seed_px, or a speck made of border pixels only) has
+            # no region of its own. Give the whole landmass to the single
+            # nearest region, fill and border pixels alike: assigning its
+            # pieces one at a time split the island between territories on
+            # different shores.
+            # border_mask also holds everything outside this kind (the sea
+            # for a land pass), so only join_mask tells what one landmass is.
+            join = fill_mask if join_mask is None else (fill_mask | join_mask)
+            join_labeled, join_count = ndlabel(join)
+            override_chunks: list[tuple[np.ndarray, int]] = []
+            if join_count > 0 and seeds:
+                seeds_idx = np.array(seeds, dtype=np.intp)
+                seeded = np.unique(join_labeled[seeds_idx[:, 1], seeds_idx[:, 0]])
+                missing = np.setdiff1d(np.arange(1, join_count + 1), seeded)
+                flat_join = join_labeled.ravel()
+                chunks = np.flatnonzero(np.isin(flat_join, missing)) if missing.size else np.empty(0, np.intp)
+                if chunks.size and (pmap >= 0).any():
+                    dist, (ny_src, nx_src) = distance_transform_edt(
+                        pmap < 0, return_indices=True
+                    )
+                    flat_dist = dist.ravel()
+                    width = pmap.shape[1]
+                    order = np.argsort(flat_join[chunks], kind="stable")
+                    chunk_labels = flat_join[chunks][order]
+                    chunk_idx = chunks[order]
+                    starts = np.flatnonzero(np.r_[True, chunk_labels[1:] != chunk_labels[:-1]])
+                    ends = np.r_[starts[1:], chunk_labels.size]
+                    for a, b in zip(starts, ends):
+                        chunk = chunk_idx[a:b]
+                        pos = int(chunk[int(np.argmin(flat_dist[chunk]))])
+                        y, x = divmod(pos, width)
+                        target = int(pmap[ny_src[y, x], nx_src[y, x]])
+                        if target >= 0:
+                            override_chunks.append((chunk, target))
+
+            # assign_borders is not able to create sub progress (based mostly on external functions)
+            assign_borders(pmap, border_mask)
+            flat_pmap = pmap.ravel()
+            for chunk, target in override_chunks:
+                flat_pmap[chunk] = target
+            next_index = start_index + len(seeds)
 
         with borders_progress.execute_phase(build_phase):
             # Should be very fast, probably no substeps needed
             metadata = _build_region_metadata(
                 pmap, seeds, start_index, series, region_type, region_level,
             )
-
-        with borders_progress.execute_phase(assign_phase):
-            # assign_borders is not able to create sub progress (based mostly on external functions)
-            assign_borders(pmap, border_mask)
-            next_index = start_index + len(seeds)
 
         # Metadata centroids are bbox-local; put them back in map coordinates.
         if x0 or y0:

@@ -46,6 +46,11 @@ MAX_IMAGE_PIXELS = 300000000
 # Generation algorithm
 LLOYD_ITERATIONS = 4
 
+# An island smaller than this share of the average territory area is not
+# given a territory of its own: it joins the nearest territory (as an exclave),
+# so the territory count is not multiplied by every tiny speck of land.
+TERRITORY_ISLAND_SEED_MIN_SHARE = 0.25
+
 # Jagged Land Border Amplitud Factor
 JAGGED_BORDER_LAND_AMPLITUDE_DEFAULT = 12  # fraction of avg seed spacing used as noise.  Slider value (divided by ..._DIVISOR = 0.12)
 JAGGED_BORDER_LAND_AMPLITUDE_MIN = 0
