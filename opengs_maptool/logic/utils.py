@@ -44,6 +44,13 @@ def color_from_id(index: int, region_type: ds.RegionType) -> ds.ColorTuple:
             return color
 
 
+def _derive_seed(salt: int = 0) -> int | None:
+    """Seed for one generation step; None keeps the random-every-run behaviour."""
+    if config.PROJECT_SEED is None:
+        return None
+    return (int(config.PROJECT_SEED) * 1_000_003 + int(salt) * 7919) % (2**32 - 1)
+
+
 def random_seeds(
         mask: ds.BooleanMaskMap, num_points: int, rng_seed: int | None = None,
         density=None, density_strength: float = 1.0,
@@ -459,7 +466,10 @@ def assign_regions(
             if window is not None:
                 origin_y, origin_x = window[0], window[2]
                 bbox = (window[1] - origin_y, window[3] - origin_x)
-                rng = np.random.default_rng(config.JAGGED_SEED)
+                warp_seed = (
+                    config.JAGGED_SEED if config.JAGGED_SEED is not None else _derive_seed(0)
+                )
+                rng = np.random.default_rng(warp_seed)
                 warp = _JaggedWarp(bbox, _avg_seed_spacing(seeds_arr), amplitude_factor, rng)
                 origin_yx = (origin_y, origin_x)
 
@@ -698,6 +708,7 @@ def create_region_map(
         density: NDArray[Any] | None = None, density_strength: float = 1.0,
         amplitude_factor=0.0,
         jagged_style: str = config.JAGGED_STYLE_DEFAULT,
+        seed_salt: int = 0,
     ) -> tuple[ds.RegionPixelMap, list[ds.RegionMetadata], int]:
     """
     Unified region map creator for both provinces and territories.
@@ -750,8 +761,13 @@ def create_region_map(
         if density is not None:
             density = density[y0:y1, x0:x1]
 
+        # One seed per region map, so a fixed PROJECT_SEED reproduces the map
+        # while different territories still get different layouts.
+        seed = _derive_seed(seed_salt)
+
         seeds = random_seeds(
-            fill_mask, num_points, density=density, density_strength=density_strength
+            fill_mask, num_points, rng_seed=seed,
+            density=density, density_strength=density_strength,
         )
 
     with progress_controller.execute_phase(lloyd_phase) as lloyd_progress:
@@ -759,9 +775,10 @@ def create_region_map(
             empty = np.full(full_shape, -1, np.int32)
             return empty, [], start_index
         else:
-            seeds = lloyd_relaxation( # TODO: provide an rng seed for reproducibility
+            seeds = lloyd_relaxation(
                 mask=fill_mask, point_seeds=seeds,
                 progress_controller=lloyd_progress,
+                rng_seed=seed,
                 iterations=config.LLOYD_ITERATIONS,
             )
 

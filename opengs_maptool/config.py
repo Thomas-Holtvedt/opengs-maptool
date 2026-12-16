@@ -85,6 +85,11 @@ JAGGED_VARIATION = 0.6          # 0 = every border wobbles alike, 1 = strong var
 JAGGED_MIN_WAVELENGTH = 2.0     # px, finest feature the field may produce
 JAGGED_SEED = None              # None -> a new pattern each run, int -> reproducible
 
+# Reproducible maps: None = a new map every run, any int = the same map.
+# Seeds seed placement, Lloyd relaxation and (when JAGGED_SEED is unset) the
+# border warp, so the same inputs give the same map.
+PROJECT_SEED: int | None = None
+
 # Number Series
 PROVINCE_ID_PREFIX = "PRV"
 PROVINCE_ID_START = 1
