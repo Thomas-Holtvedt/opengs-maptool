@@ -20,8 +20,15 @@ MAX_LLOYD_SAMPLE = 100_000
 used_colors = set()
 
 
-def clear_used_colors() -> None:
+def clear_used_colors(*reserved: ds.ColorTuple) -> None:
+    """Reset the region colour pool.
+
+    Colours passed here are never handed out to a region. Generation reserves
+    the map's land/ocean/lake colours, so no province can end up drawn in the
+    sea colour and keying a map by colour stays unambiguous.
+    """
     used_colors.clear()
+    used_colors.update(tuple(int(channel) for channel in colour) for colour in reserved)
 
 
 def color_from_id(index: int, region_type: ds.RegionType) -> ds.ColorTuple:
@@ -563,8 +570,13 @@ def combine_maps(
         metadata: list[ds.RegionMetadata],
         land_mask: ds.BooleanMaskMap, sea_mask: ds.BooleanMaskMap,
         progress_controller: ProgressController,
+        land_color: ds.ColorTuple | None = None, sea_color: ds.ColorTuple | None = None,
     ) -> tuple[ds.TerritoryImage, ds.RegionPixelMap]:
-    """Merge land/sea maps into RGB image. Returns (image, combined_pmap)."""
+    """Merge land/sea maps into RGB image. Returns (image, combined_pmap).
+
+    land_color/sea_color paint the pixels no region claimed — an empty sea keeps
+    the map's ocean colour instead of turning black.
+    """
 
     """
     A test run (23 July 2026) with default settings gave roughly the following distribution of time
@@ -593,15 +605,29 @@ def combine_maps(
             combined[sm] = sea_map[sm]
 
     with progress_controller.execute_phase(distance_transform_phase):
-        if (combined >= 0).any():
+        # Absorb the gaps left inside a kind (boundary lines, the odd hole) from
+        # the nearest region. A kind that produced no regions at all — the sea
+        # when the ocean sliders are 0 — must stay empty instead of being handed
+        # to the nearest land region.
+        fillable = np.zeros((h, w), dtype=bool)
+        if land_map is not None and (land_map >= 0).any():
+            fillable |= land_mask
+        if sea_map is not None and (sea_map >= 0).any():
+            fillable |= sea_mask
+
+        missing = fillable & (combined < 0)
+        if missing.any() and (combined >= 0).any():
             valid = combined >= 0
             _, (ny, nx) = distance_transform_edt(~valid, return_indices=True) # Standard t: 0.58s
 
-            missing = combined < 0
             combined[missing] = combined[ny[missing], nx[missing]]
 
     with progress_controller.execute_phase(color_assignment_phase):
         out = np.zeros((h, w, 3), np.uint8)
+        if land_color is not None:
+            out[land_mask] = land_color
+        if sea_color is not None:
+            out[sea_mask] = sea_color
 
         if metadata:
             color_lut = np.zeros((len(metadata), 3), np.uint8)
