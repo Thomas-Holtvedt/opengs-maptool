@@ -134,8 +134,12 @@ def test_seeding_an_empty_mask_changes_nothing():
     assert _seed_empty_components(np.ones((10, 10), dtype=bool), [(1, 1)]) == [(1, 1)]
 
 
-def test_generated_provinces_are_all_single_piece(tmp_path):
-    """The real pipeline used to leave roughly one province in ten split."""
+def test_generated_provinces_are_never_split(tmp_path):
+    """The real pipeline used to leave roughly one province in ten split.
+
+    A province may hold several whole islands (small islands are grouped), but
+    never two pieces of one landmass, and never part of an island.
+    """
     scale = 4
     for name in ("land", "boundary", "density", "terrain"):
         source = EXAMPLE_INPUT / f"{'bound' if name == 'boundary' else name}.png"
@@ -162,22 +166,50 @@ def test_generated_provinces_are_all_single_piece(tmp_path):
     colours = np.unique(provinces.reshape(-1, 3), axis=0)
     assert len(colours) > 500
 
-    split = [
-        tuple(colour) for colour in colours
-        if _pieces(np.all(provinces == colour, axis=2)) > 1
-    ]
-    assert not split, f"{len(split)} of {len(colours)} provinces are split"
-
-    # No province may hold pieces on two landmasses (a mainland province with a
-    # piece on an island), and ocean provinces stay on the sea side.
-    land_masses, _ = ndlabel(~extract_masks(project).sea_mask)
     sea = extract_masks(project).sea_mask
+    land_masses, _ = ndlabel(~sea)
     ocean_colours = {
         (d.R, d.G, d.B) for d in project.province_data if d.province_type.value == "ocean"
     }
+    # Which land provinces sit on each landmass (lake provinces on an island
+    # and a stray coastal pixel of the sea do not make it shared).
+    land_index = np.array(
+        [d._pmap_index for d in project.province_data if d.province_type.value == "land"],
+        dtype=np.int64,
+    )
+    pmap = project.province_pmap
+    on_land = ~sea & np.isin(pmap, land_index)
+    owners = np.unique(np.stack([land_masses[on_land], pmap[on_land]], axis=1), axis=0)
+    owners_per_landmass = np.bincount(owners[:, 0], minlength=int(land_masses.max()) + 1)
+
+    split = []
+    island_groups = 0
+    for colour in colours:
+        key = tuple(int(channel) for channel in colour)
+        pieces, n = ndlabel(np.all(provinces == colour, axis=2))
+        if n <= 1:
+            continue
+        if key in ocean_colours:
+            split.append(key)
+            continue
+        # One piece per landmass, and at most one of them on a landmass that
+        # other provinces share: everything else must be a whole island.
+        seen = set()
+        shared_pieces = 0
+        for piece in range(1, n + 1):
+            zone = int(np.bincount(land_masses[pieces == piece]).argmax())
+            if zone == 0 or owners_per_landmass[zone] > 1:
+                shared_pieces += 1
+            if zone in seen or shared_pieces > 1:
+                split.append(key)
+                break
+            seen.add(zone)
+        else:
+            island_groups += 1
+    assert not split, f"{len(split)} of {len(colours)} provinces are split"
+    assert island_groups > 0, "small islands should be grouped into shared provinces"
     # A warp that crosses the coastline leaves a pixel or two on the other
-    # side, so the check is aggregate: next to nothing lands on the wrong side,
-    # and no province sits on two landmasses at once.
+    # side, so the check is aggregate: next to nothing lands on the wrong side.
     sea_in_land = 0
     land_in_sea = 0
     for colour in colours:
@@ -187,7 +219,5 @@ def test_generated_provinces_are_all_single_piece(tmp_path):
             land_in_sea += int((pixels & ~sea).sum())
         else:
             sea_in_land += int((pixels & sea).sum())
-            zones = {int(land_masses[pixels & ~sea].max())}
-            assert len(zones) == 1, f"province {key} spans {len(zones)} landmasses"
     assert sea_in_land <= 0.01 * int((~sea).sum()), "land provinces leak into the sea"
     assert land_in_sea <= 0.01 * int(sea.sum()), "ocean provinces leak onto the land"

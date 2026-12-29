@@ -40,7 +40,7 @@ The following table lists the available properties:
 ```json
 {
     "name": "My Awesome Project",
-    "editor_version": "0.4",
+    "editor_version": "0.5",
     "description": null,
     "author": "John Doe"
 }
@@ -62,6 +62,8 @@ Here is a list of all the available optional properties:
 | `lake_terrains`  | `object[str, array[3]]` | The colors of lake terrains for the terrain image.  |
 | `jagged_style`   | `string`                | The border style used for generated borders: `single_octave` (classic, default) or `fractal`. |
 | `min_province_px` | `integer`              | Provinces smaller than this many pixels are merged into a neighbour when generating provinces. `0` (default) turns it off. |
+| `geo_bounds`     | `array[4]`              | Where the map lies on Earth, for the GeoJSON exports: `[west, south, east, north]` in degrees (east and north positive). `null` when unknown. |
+| `geo_projection` | `string`                | How the map image is projected: `equirectangular` (latitude/longitude grid, default) or `mercator` (Web Mercator). |
 
 > **Note:** Optional properties may either be omitted entirely or set to `null` when no value is provided.
 

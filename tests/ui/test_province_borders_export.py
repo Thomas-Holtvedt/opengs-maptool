@@ -55,3 +55,33 @@ def test_border_export_unlocks_with_province_data(window):
     window._context.project_controller.set_province_data([_province()])
 
     assert button.isEnabled() is True
+
+
+def _territory_buttons(window):
+    window._tabs.setCurrentIndex(window._tab_names_by_index.index(TabName.TERRITORY))
+    page = window._left_panel._tab_pages[TabName.TERRITORY]
+    return {button.text(): button for button in page.findChildren(QPushButton)}
+
+
+def _territory():
+    return ds.RegionMetadata(
+        region_level=ds.RegionLevel.TERRITORY, R=10, G=20, B=30, x=1.0, y=1.0,
+        _pmap_index=0, territory_id="TRT_1", province_id=None,
+        province_type=None, province_terrain=None,
+        territory_type=ds.RegionType.LAND, province_ids=None,
+    )
+
+
+def test_territory_tab_offers_a_border_export(window):
+    buttons = _territory_buttons(window)
+
+    assert "Export Territory Borders (GeoJSON)" in buttons
+    assert buttons["Export Territory Borders (GeoJSON)"].isEnabled() is False
+
+
+def test_territory_border_export_unlocks_with_territory_data(window):
+    button = _territory_buttons(window)["Export Territory Borders (GeoJSON)"]
+
+    window._context.project_controller.set_territory_data([_territory()])
+
+    assert button.isEnabled() is True

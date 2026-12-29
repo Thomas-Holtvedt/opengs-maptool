@@ -56,6 +56,8 @@ class ProjectAttribute(Enum):
     province_density_strength = auto()
     province_jagged_land_amplitude = auto()
     min_province_px = auto()
+    geo_bounds = auto()
+    geo_projection = auto()
     jagged_style = auto()
     province_jagged_ocean_amplitude = auto()
     province_exclude_ocean = auto()
@@ -282,6 +284,41 @@ class ProjectController(QObject):
         if value != self._context.project.jagged_style:
             self._context.project.jagged_style = value
             self._notify_project_modified(ProjectAttribute.jagged_style)
+
+    def set_geo_bounds(self, bounds: tuple[float, float, float, float] | None) -> None:
+        """Set where the map lies on Earth as (west, south, east, north), or None.
+
+        Raises ValueError when the bounds do not fit the current projection.
+        """
+        from opengs_maptool.logic.georef import validate_geo_bounds
+
+        project = self._context.project
+        if bounds is not None:
+            bounds = tuple(float(v) for v in bounds)
+            error = validate_geo_bounds(bounds, project.geo_projection)
+            if error:
+                raise ValueError(error)
+        if bounds != project.geo_bounds:
+            project.geo_bounds = bounds
+            self._notify_project_modified(ProjectAttribute.geo_bounds)
+
+    def set_geo_projection(self, projection: str) -> None:
+        """Set how the map image is projected; raises ValueError if unknown or
+        if the current bounds do not fit it (Web Mercator stops near +-85 degrees)."""
+        from opengs_maptool.logic.georef import validate_geo_bounds
+
+        project = self._context.project
+        if projection not in config.GEO_PROJECTION_LABELS:
+            raise ValueError(
+                f"Unknown projection '{projection}'. Use one of: {', '.join(config.GEO_PROJECTION_LABELS)}."
+            )
+        if project.geo_bounds is not None:
+            error = validate_geo_bounds(project.geo_bounds, projection)
+            if error:
+                raise ValueError(error)
+        if projection != project.geo_projection:
+            project.geo_projection = projection
+            self._notify_project_modified(ProjectAttribute.geo_projection)
 
     def set_min_province_px(self, value: int | float) -> None:
         value = int(value)

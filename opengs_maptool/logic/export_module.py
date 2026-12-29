@@ -9,10 +9,14 @@ import numpy as np
 import yaml
 import xml.etree.ElementTree as ET
 from xml.dom import minidom
-from typing import Any
+from typing import Any, Callable
 from enum import Enum
 from opengs_maptool.models.project import Project
 import opengs_maptool.logic.datastructure as ds
+import opengs_maptool.config as config
+from opengs_maptool.logic.georef import fit_globe_bounds, pixel_to_lon_lat
+from opengs_maptool.logic.utils import region_pmap_from_image, region_windows
+from scipy.ndimage import label as ndlabel
 from opengs_maptool.services.logging_service import LOGGING_SERVICE
 
 
@@ -286,11 +290,7 @@ def _export_svg(path: str, source_image: Image.Image, data: list[ds.RegionMetada
 
 
 def export_border_geojson(project: Project, path: str) -> None:
-    """Write the province borders as GeoJSON, one MultiPolygon per province.
-
-    Traced from the province pixel map and simplified, so the borders can be
-    opened and edited in a GIS tool instead of only existing as a raster.
-    """
+    """Write the province borders as GeoJSON (RFC 7946), one MultiPolygon per province."""
     province_data = project.province_data
     if not province_data:
         LOGGING_SERVICE.loggers.export.send("No province data to export.")
@@ -298,65 +298,200 @@ def export_border_geojson(project: Project, path: str) -> None:
 
     pmap = project.province_pmap
     if pmap is None:
-        pmap = _province_pmap_from_image(project)
-    if pmap is None:
-        LOGGING_SERVICE.loggers.export.send("No province map to trace the borders from.")
+        pmap = region_pmap_from_image(project.province_image, province_data)
+
+    _export_regions_geojson(project, path, pmap, province_data, lambda meta: {
+        "id": meta.province_id,
+        "territory": meta.territory_id,
+        "terrain": meta.province_terrain,
+        "type": meta.province_type.value if meta.province_type else None,
+    })
+
+
+def export_territory_border_geojson(project: Project, path: str) -> None:
+    """Write the territory borders as GeoJSON (RFC 7946), one MultiPolygon per territory."""
+    territory_data = project.territory_data
+    if not territory_data:
+        LOGGING_SERVICE.loggers.export.send("No territory data to export.")
         return
 
+    pmap = project.territory_pmap
+    if pmap is None:
+        pmap = region_pmap_from_image(project.territory_image, territory_data)
+
+    _export_regions_geojson(project, path, pmap, territory_data, lambda meta: {
+        "id": meta.territory_id,
+        "type": meta.territory_type.value if meta.territory_type else None,
+        "provinces": list(meta.province_ids or []),
+    })
+
+
+def _export_regions_geojson(
+        project: Project, path: str, pmap: NDArray[Any] | None, regions: list[ds.RegionMetadata],
+        properties: Callable[[ds.RegionMetadata], dict[str, Any]],
+    ) -> None:
+    """Trace each region of a pixel map and write them as a GeoJSON FeatureCollection.
+
+    The outlines follow the pixel edges, so neighbouring regions share exactly
+    the same border, every geometry is valid (no self-intersections) and an
+    enclosed region (a lake) is a hole in the region around it.
+
+    GeoJSON coordinates are WGS84 longitude/latitude. The project's map
+    location (geo_bounds, geo_projection) puts the map where it belongs on
+    Earth; without one the map is scaled evenly to fit the globe, north up.
+    The collection's "opengs_georeference" member records the map size, edges
+    and projection, so pixel positions can be recovered.
+    """
+    if pmap is None:
+        LOGGING_SERVICE.loggers.export.send("No pixel map to trace the borders from.")
+        return
+
+    height, width = pmap.shape
+    if project.geo_bounds is not None:
+        bounds, projection = tuple(project.geo_bounds), project.geo_projection
+    else:
+        bounds, projection = fit_globe_bounds(width, height), config.GEO_PROJECTION_EQUIRECTANGULAR
+    convert = pixel_to_lon_lat(width, height, bounds, projection)
+
+    def to_lon_lat(ring_px: list[tuple[int, int]]) -> list[list[float]]:
+        # Pixel rings come out with shells clockwise and holes counterclockwise
+        # as seen on screen. North-up shows the same picture, so reverse them
+        # for the counterclockwise shells / clockwise holes RFC 7946 asks for.
+        xy = np.array(ring_px[::-1], dtype=np.float64)
+        lon, lat = convert(xy[:, 0], xy[:, 1])
+        ring = np.round(np.column_stack([lon, lat]), 7).tolist()
+        ring.append(ring[0])
+        return ring
+
+    windows = region_windows(pmap)
     features = []
-    for meta in province_data:
-        mask = (pmap == meta._pmap_index).astype(np.uint8)
-        if not mask.any():
+    for meta in regions:
+        window = windows.get(meta._pmap_index)
+        if window is None:
             continue
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        polygons = []
-        for contour in contours:
-            approx = cv2.approxPolyDP(contour, 0.6, True)
-            ring = [[float(point[0][0]), float(point[0][1])] for point in approx]
-            if len(ring) < 3:
-                # Simplifying collapses a sliver province to a line; keep the
-                # unsimplified outline so no province is missing from the file.
-                ring = [[float(point[0][0]), float(point[0][1])] for point in contour]
-            if len(ring) < 3:
-                x, y, w, h = cv2.boundingRect(mask)
-                ring = [[float(x), float(y)], [float(x + w), float(y)],
-                        [float(x + w), float(y + h)], [float(x), float(y + h)]]
-            ring.append(ring[0])
-            polygons.append([ring])
+        y0, y1, x0, x1 = window
+        mask = pmap[y0:y1, x0:x1] == meta._pmap_index
+        polygons = [
+            [to_lon_lat([(x + x0, y + y0) for x, y in ring]) for ring in polygon]
+            for polygon in _mask_polygons(mask)
+        ]
         if not polygons:
             continue
         features.append({
             "type": "Feature",
-            "properties": {
-                "id": meta.province_id,
-                "terrain": meta.province_terrain,
-                "type": meta.province_type.value if meta.province_type else None,
-            },
+            "properties": properties(meta),
             "geometry": {"type": "MultiPolygon", "coordinates": polygons},
         })
 
+    collection = {
+        "type": "FeatureCollection",
+        "opengs_georeference": {
+            "width": width, "height": height,
+            "bounds": list(bounds), "projection": projection,
+            "located": project.geo_bounds is not None,
+        },
+        "features": features,
+    }
     with open(path, "w", encoding="utf-8") as f:
-        json.dump({"type": "FeatureCollection", "features": features}, f)
+        json.dump(collection, f)
 
 
-def _province_pmap_from_image(project: Project) -> NDArray[Any] | None:
-    """Rebuild the province pixel map from a province image and its metadata."""
-    image = project.province_image
-    province_data = project.province_data
-    if image is None or not province_data:
-        return None
+# Edge directions in pixel-corner coordinates (y down), with the pixel the edge
+# belongs to on the right-hand side of travel; and that pixel's (row, col)
+# offset from the edge's start corner.
+_EDGE_DIRS = ((1, 0), (0, 1), (-1, 0), (0, -1))
+_EDGE_INSIDE = {(1, 0): (0, 0), (0, 1): (0, -1), (-1, 0): (-1, -1), (0, -1): (-1, 0)}
 
-    pixels = np.array(image.convert("RGB"), dtype=np.int32)
-    keys = (pixels[..., 0] << 16) | (pixels[..., 1] << 8) | pixels[..., 2]
 
-    lut_keys = np.array(
-        [(d.R << 16) | (d.G << 8) | d.B for d in province_data], dtype=np.int32,
-    )
-    lut_values = np.array([d._pmap_index for d in province_data], dtype=np.int32)
-    order = np.argsort(lut_keys)
-    lut_keys, lut_values = lut_keys[order], lut_values[order]
+def _mask_polygons(mask: NDArray[np.bool_]) -> list[list[list[tuple[int, int]]]]:
+    """Trace a boolean mask into simple polygons along its pixel edges.
 
-    flat = keys.ravel()
-    position = np.clip(np.searchsorted(lut_keys, flat), 0, len(lut_keys) - 1)
-    matched = lut_keys[position] == flat
-    return np.where(matched, lut_values[position], -1).astype(np.int32).reshape(keys.shape)
+    Returns [[shell, hole, ...], ...] in pixel-corner coordinates (y down),
+    rings unclosed and reduced to their corners; shells run clockwise and holes
+    counterclockwise on screen. Pixels touching only at a corner are separate
+    polygons, and a ring that would touch itself is split into a shell and a
+    hole that meet at that corner, so every polygon is valid.
+    """
+    m = np.pad(mask, 1)
+    inner = m[1:-1, 1:-1]
+    starts: list[np.ndarray] = []
+    dirs: list[int] = []
+    # One unit edge per side of an inside pixel that faces an outside pixel.
+    for k, (sides, corner) in enumerate((
+        (inner & ~m[:-2, 1:-1], (0, 0)),   # top edge, left to right
+        (inner & ~m[1:-1, 2:], (1, 0)),    # right edge, downwards
+        (inner & ~m[2:, 1:-1], (1, 1)),    # bottom edge, right to left
+        (inner & ~m[1:-1, :-2], (0, 1)),   # left edge, upwards
+    )):
+        r, c = np.nonzero(sides)
+        starts.append(np.stack([c + corner[0], r + corner[1]], axis=1))
+        dirs.extend([k] * len(r))
+    if not dirs:
+        return []
+    start_xy = np.concatenate(starts)
+
+    outgoing: dict[tuple[int, int], list[int]] = {}
+    for i, (x, y) in enumerate(start_xy.tolist()):
+        outgoing.setdefault((x, y), []).append(i)
+
+    used = np.zeros(len(dirs), dtype=bool)
+    rings: list[list[int]] = []  # each ring as a list of edge indices
+    for first in range(len(dirs)):
+        if used[first]:
+            continue
+        path: list[int] = []
+        seen: dict[tuple[int, int], int] = {}
+        edge = first
+        while not used[edge]:
+            used[edge] = True
+            vertex = tuple(start_xy[edge].tolist())
+            if vertex in seen:
+                # The walk came back to a corner it already passed: cut that
+                # loop off as its own ring so no ring ever touches itself.
+                cut = seen[vertex]
+                rings.append(path[cut:])
+                for e in path[cut:]:
+                    seen.pop(tuple(start_xy[e].tolist()), None)
+                del path[cut:]
+            seen[vertex] = len(path)
+            path.append(edge)
+
+            dx, dy = _EDGE_DIRS[dirs[edge]]
+            end = (vertex[0] + dx, vertex[1] + dy)
+            choices = [e for e in outgoing.get(end, ()) if not used[e]]
+            if not choices:
+                break
+            if len(choices) > 1:
+                # A corner where two pixels meet only diagonally: turn right,
+                # keeping to the same pixel, so diagonal pixels stay apart.
+                right = _EDGE_DIRS.index((-dy, dx))
+                choices = [e for e in choices if dirs[e] == right] or choices
+            edge = choices[0]
+        if path:
+            rings.append(path)
+
+    # Each ring belongs to the 4-connected piece of the mask on its inside.
+    labels, _ = ndlabel(mask)
+    shells: dict[int, list[tuple[int, int]]] = {}
+    holes: dict[int, list[list[tuple[int, int]]]] = {}
+    for ring in rings:
+        e = ring[0]
+        x, y = start_xy[e].tolist()
+        dr, dc = _EDGE_INSIDE[_EDGE_DIRS[dirs[e]]]
+        piece = int(labels[y + dr, x + dc])
+        corners = _ring_corners([tuple(start_xy[i].tolist()) for i in ring],
+                                [dirs[i] for i in ring])
+        area2 = sum(a[0] * b[1] - b[0] * a[1]
+                    for a, b in zip(corners, corners[1:] + corners[:1]))
+        if area2 > 0 and piece not in shells:
+            shells[piece] = corners
+        else:
+            holes.setdefault(piece, []).append(corners)
+
+    return [[shell, *holes.get(piece, [])] for piece, shell in sorted(shells.items())]
+
+
+def _ring_corners(vertices: list[tuple[int, int]], dirs: list[int]) -> list[tuple[int, int]]:
+    """Keep only the vertices where the ring changes direction."""
+    return [v for i, v in enumerate(vertices) if dirs[i] != dirs[i - 1]]
+

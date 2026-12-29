@@ -274,3 +274,43 @@ def test_closed_sea_gets_its_own_provinces(tmp_path):
         assert not np.all(image[sea_parts == 1] == colour, axis=1).any(), (
             "a closed sea province also holds pixels of the open ocean"
         )
+
+
+def test_an_island_split_between_two_exclaves_goes_to_one_of_them():
+    """A boundary line across a small island let two regions each take a half.
+
+    Neither has its main body on the island, so it is an exclave, and an
+    exclave belongs to one region as a whole: the one holding most of it.
+    """
+    mask = np.zeros((20, 40), dtype=bool)
+    mask[2:18, 2:12] = True          # landmass of region 1
+    mask[2:18, 28:38] = True         # landmass of region 2
+    mask[8:12, 18:24] = True         # small island between them, 24 px
+    pmap = np.full(mask.shape, -1, np.int32)
+    pmap[2:18, 2:12] = 1
+    pmap[2:18, 28:38] = 2
+    pmap[8:12, 18:21] = 1            # 12 px of the island to region 1
+    pmap[8:12, 21:24] = 2            # 12 px to region 2: a tie
+    pmap[8:9, 21:24] = 1             # 3 px more to region 1, it now holds most
+
+    moved = repair_cross_component_leaks(pmap, mask)
+
+    assert moved == 9
+    assert (pmap[8:12, 18:24] == 1).all()
+    assert (pmap[2:18, 28:38] == 2).all(), "region 2 keeps its own landmass"
+
+
+def test_a_tied_exclave_island_goes_to_the_lowest_region():
+    mask = np.zeros((20, 40), dtype=bool)
+    mask[2:18, 2:12] = True
+    mask[2:18, 28:38] = True
+    mask[8:12, 18:24] = True
+    pmap = np.full(mask.shape, -1, np.int32)
+    pmap[2:18, 2:12] = 1
+    pmap[2:18, 28:38] = 2
+    pmap[8:12, 18:21] = 2
+    pmap[8:12, 21:24] = 1
+
+    repair_cross_component_leaks(pmap, mask)
+
+    assert (pmap[8:12, 18:24] == 1).all()

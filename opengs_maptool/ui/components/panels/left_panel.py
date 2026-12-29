@@ -24,7 +24,8 @@ from opengs_maptool.logic.density_generator import (
 )
 from opengs_maptool.logic.export_module import (
     export_image, export_territory_definitions, export_territory_history,
-    export_province_definitions, export_border_geojson, ExportFormat
+    export_province_definitions, export_border_geojson, export_territory_border_geojson,
+    ExportFormat
 )
 from opengs_maptool.logic.land_actions import get_land_informations
 from opengs_maptool.logic.territory_generator import generate_territory_map
@@ -598,6 +599,14 @@ class LeftPanel(QWidget):
         )
         self._register_export_button(ProjectAttribute.territory_data, btn_export_territory_history)
 
+        # Export territory borders as GeoJSON (vector outlines for GIS tools)
+        btn_export_territory_borders = create_button(
+            actions_layout,
+            "Export Territory Borders (GeoJSON)",
+            lambda: self._export_borders("Export Territory Borders", export_territory_border_geojson),
+        )
+        self._register_export_button(ProjectAttribute.territory_data, btn_export_territory_borders)
+
         actions_group.setLayout(actions_layout)
         self._content_layout.addWidget(actions_group)
 
@@ -649,7 +658,7 @@ class LeftPanel(QWidget):
         btn_export_province_borders = create_button(
             actions_layout,
             "Export Province Borders (GeoJSON)",
-            self._export_province_borders,
+            lambda: self._export_borders("Export Province Borders", export_border_geojson),
         )
         self._register_export_button(ProjectAttribute.province_data, btn_export_province_borders)
 
@@ -686,12 +695,12 @@ class LeftPanel(QWidget):
 
         export_image(path, image, data, raise_on_error=False)
 
-    def _export_province_borders(self) -> None:
-        path = pick_save_geojson(self, "Export Province Borders")
+    def _export_borders(self, title: str, exporter: Callable[[Project, str], None]) -> None:
+        path = pick_save_geojson(self, title)
         if not path:
             return
 
-        export_border_geojson(self._context.project, path)
+        exporter(self._context.project, path)
 
     def _export_project_data(self, project, exporter_function: Callable[[Project, str, ExportFormat], None], title):
         path, fmt = pick_save_data(self, title)

@@ -14,8 +14,8 @@ from scipy.ndimage import label as ndlabel
 from opengs_maptool.controllers.progress_controller import NULL_PROGRESS, ProgressController
 from opengs_maptool.logic.numb_gen import NumberSeries
 from opengs_maptool.logic.utils import (
-    clear_used_colors, color_from_id, create_region_map, merge_small_regions,
-    province_adjacency, region_windows,
+    clear_used_colors, color_from_id, create_region_map, merge_small_islands, merge_small_regions,
+    province_adjacency, region_windows, repair_region_fragments,
 )
 import opengs_maptool.logic.datastructure as ds
 from opengs_maptool.simple_types import TabName
@@ -261,15 +261,35 @@ def generate_province_map(
             all_metadata.extend(metadata)
             start_index = next_index
 
-        # Slivers: merge provinces below the threshold into the same-type
-        # neighbour they share the most border with (never across the coast, so
-        # an island stays an island). Their metadata has to go too, otherwise
-        # the exports list provinces that own no pixels.
         province_types = {
             d._pmap_index: d.province_type.value
             for d in all_metadata if d.province_type is not None
         }
-        if merge_small_regions(province_pmap, project.min_province_px, type_by_index=province_types):
+
+        # Provinces can end up split in two: lake provinces are merged in after
+        # the land pass, and per-territory assignment only sees one territory.
+        # Keep the largest piece of each province and hand orphan pieces to the
+        # province that surrounds them.
+        repair_region_fragments(province_pmap, NULL_PROGRESS, type_by_index=province_types)
+
+        # Small islands: gather them into the nearest province of their
+        # territory instead of a province per speck of land.
+        merged_islands = 0
+        if masks.land_mask is not None:
+            merged_islands = merge_small_islands(
+                province_pmap, masks.land_mask,
+                {d._pmap_index: d.territory_id for d in all_metadata},
+                province_types, config.PROVINCE_ISLAND_MERGE_MIN_SHARE,
+            )
+
+        # Slivers: merge provinces below the threshold into the same-type
+        # neighbour they share the most border with (never across the coast, so
+        # an island stays an island). Their metadata has to go too, otherwise
+        # the exports list provinces that own no pixels.
+        merged_slivers = merge_small_regions(
+            province_pmap, project.min_province_px, type_by_index=province_types,
+        )
+        if merged_islands or merged_slivers:
             surviving = set(np.unique(province_pmap[province_pmap >= 0]).tolist())
             dropped = {d.province_id for d in all_metadata if d._pmap_index not in surviving}
             all_metadata = [d for d in all_metadata if d._pmap_index in surviving]

@@ -353,6 +353,74 @@ project.description.set <description>
 
 ---
 
+### `project.location.clear`
+
+Forgets the map location; the GeoJSON exports then fit the map to the whole globe.
+
+**Usage**
+
+```text
+project.location.clear
+```
+
+**Arguments**
+
+None.
+
+---
+
+### `project.location.set`
+
+Sets where the map lies on Earth, so the GeoJSON exports line up with real maps.
+
+**Usage**
+
+```text
+project.location.set <west> <south> <east> <north> [--projection PROJECTION]
+```
+
+**Arguments**
+
+#### `<west>`
+
+- Type: `float`
+- Required positional argument
+- Description: Longitude of the map's left edge, in degrees (east is positive).
+
+#### `<south>`
+
+- Type: `float`
+- Required positional argument
+- Description: Latitude of the map's bottom edge, in degrees (north is positive).
+
+#### `<east>`
+
+- Type: `float`
+- Required positional argument
+- Description: Longitude of the map's right edge, in degrees.
+
+#### `<north>`
+
+- Type: `float`
+- Required positional argument
+- Description: Latitude of the map's top edge, in degrees.
+
+#### `--projection`
+
+- Type: `str`
+- Optional; default: `equirectangular`
+- Accepted values: `equirectangular`, `mercator`
+- Description: How the map image is projected: equirectangular (latitude/longitude grid) or mercator (Web Mercator).
+
+**Examples**
+
+```text
+project.location.set 6.6 36.6 18.5 47.1
+project.location.set -9.5 35.9 3.3 43.8 --projection mercator
+```
+
+---
+
 ### `project.name.set`
 
 Sets the name in metadata of the current project.
@@ -667,6 +735,26 @@ terrain.image.import <path>
 ---
 
 ## Territory
+
+### `territory.borders.export`
+
+Exports the territory borders as GeoJSON MultiPolygons.
+
+**Usage**
+
+```text
+territory.borders.export <path>
+```
+
+**Arguments**
+
+#### `<path>`
+
+- Type: `str`
+- Required positional argument
+- Description: The path to export the territory borders to as GeoJSON.
+
+---
 
 ### `territory.definitions.export`
 

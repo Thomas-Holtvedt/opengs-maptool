@@ -10,7 +10,8 @@ import opengs_maptool.config as config
 import opengs_maptool.logic.datastructure as ds
 from opengs_maptool.logic.export_module import (
     export_image, export_territory_definitions, export_territory_history,
-    export_province_definitions, export_border_geojson, ExportFormat,
+    export_province_definitions, export_border_geojson, export_territory_border_geojson,
+    ExportFormat,
 )
 from opengs_maptool.logic.territory_generator import generate_territory_map
 from opengs_maptool.logic.province_generator import generate_province_map
@@ -95,6 +96,18 @@ def cmd_province_borders_export(context: ApplicationContext, path: str) -> Comma
         return CommandResponse(f"Exported province borders to {path}.", MessageType.NORMAL)
     except Exception as error:
         return CommandResponse(f"Failed exporting province borders: {str(error)}", MessageType.ERROR)
+
+
+@register_command("territory.borders.export", args=[
+    CommandArgSpec("path", arg_type=str, description="The path to export the territory borders to as GeoJSON."),
+])
+def cmd_territory_borders_export(context: ApplicationContext, path: str) -> CommandResponse:
+    """Exports the territory borders as GeoJSON MultiPolygons."""
+    try:
+        export_territory_border_geojson(context.project, path)
+        return CommandResponse(f"Exported territory borders to {path}.", MessageType.NORMAL)
+    except Exception as error:
+        return CommandResponse(f"Failed exporting territory borders: {str(error)}", MessageType.ERROR)
 
 
 @register_command("territory.history.export", args=[

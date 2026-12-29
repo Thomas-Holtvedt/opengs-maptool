@@ -5,6 +5,8 @@ import numpy as np
 from opengs_maptool.models.project import Project
 import opengs_maptool.config as config
 import opengs_maptool.logic.datastructure as ds
+from opengs_maptool.logic.georef import validate_geo_bounds
+from opengs_maptool.logic.utils import restore_province_maps
 from PIL import Image
 import zipfile
 
@@ -93,6 +95,21 @@ class ProjectService:
                 if isinstance(min_px, int) and min_px >= 0:
                     project.min_province_px = min_px
 
+                projection = settings.get("geo_projection")
+                if projection in config.GEO_PROJECTION_LABELS:
+                    project.geo_projection = projection
+
+                bounds = settings.get("geo_bounds")
+                if (isinstance(bounds, list) and len(bounds) == 4
+                        and all(isinstance(v, (int, float)) for v in bounds)):
+                    bounds = tuple(float(v) for v in bounds)
+                    if validate_geo_bounds(bounds, project.geo_projection) is None:
+                        project.geo_bounds = bounds
+
+            # Not stored in the file: rebuild the province map and border graph
+            # (after the settings, which carry the ocean colour it needs).
+            restore_province_maps(project)
+
             return project
 
 
@@ -147,6 +164,8 @@ class ProjectService:
                 "lake_terrains": {k: list(v) for k, v in project.lake_terrains.items()},
                 "jagged_style": project.jagged_style,
                 "min_province_px": project.min_province_px,
+                "geo_bounds": list(project.geo_bounds) if project.geo_bounds else None,
+                "geo_projection": project.geo_projection,
             }
 
             zip.writestr("settings.json", json.dumps(settings, indent=4))

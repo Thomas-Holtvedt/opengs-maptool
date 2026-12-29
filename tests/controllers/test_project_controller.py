@@ -21,6 +21,8 @@ def _changed_value(value):
         return value + 1
     if isinstance(value, tuple):
         return tuple((channel + 1) % 256 for channel in value)
+    if isinstance(value, str) and value in config.GEO_PROJECTION_LABELS:
+        return next(p for p in config.GEO_PROJECTION_LABELS if p != value)
     if isinstance(value, str) and value in config.JAGGED_STYLE_LABELS:
         # enumerated setting: switch to the other valid value
         return next(style for style in config.JAGGED_STYLE_LABELS if style != value)
@@ -37,6 +39,8 @@ def test_attribute_setter_updates_project_marks_it_modified_and_emits_attribute(
 ):
     original = getattr(controller.get_project(), attribute.name)
     changed = _changed_value(original)
+    if attribute is ProjectAttribute.geo_bounds:
+        changed = (6.6, 36.6, 18.5, 47.1)  # validated: must be real map edges
     emitted = []
     controller.project_was_modified.connect(emitted.append)
 

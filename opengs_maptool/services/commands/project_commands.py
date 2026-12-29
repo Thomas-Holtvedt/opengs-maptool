@@ -100,3 +100,49 @@ def cmd_project_author_set(context: ApplicationContext, author: str) -> CommandR
     from opengs_maptool.services.command_service import wrap_in_single_quotes
     context.project_controller.set_project_author(author)
     return CommandResponse(f"Project author set to {wrap_in_single_quotes(author)}", MessageType.NORMAL)
+
+
+@register_command(
+    "project.location.set",
+    args=[
+        CommandArgSpec("west", arg_type=float, description="Longitude of the map's left edge, in degrees (east is positive)."),
+        CommandArgSpec("south", arg_type=float, description="Latitude of the map's bottom edge, in degrees (north is positive)."),
+        CommandArgSpec("east", arg_type=float, description="Longitude of the map's right edge, in degrees."),
+        CommandArgSpec("north", arg_type=float, description="Latitude of the map's top edge, in degrees."),
+        CommandArgSpec(
+            "projection", arg_type=str, default="equirectangular",
+            choices=["equirectangular", "mercator"],
+            description="How the map image is projected: equirectangular (latitude/longitude grid) or mercator (Web Mercator).",
+        ),
+    ],
+    examples=["project.location.set 6.6 36.6 18.5 47.1", "project.location.set -9.5 35.9 3.3 43.8 --projection mercator"],
+)
+def cmd_project_location_set(
+        context: ApplicationContext, west: float, south: float, east: float, north: float,
+        projection: str = "equirectangular",
+    ) -> CommandResponse:
+    """Sets where the map lies on Earth, so the GeoJSON exports line up with real maps."""
+    from opengs_maptool.logic.georef import validate_geo_bounds
+
+    bounds = (west, south, east, north)
+    error = validate_geo_bounds(bounds, projection)
+    if error:
+        return CommandResponse(error, MessageType.ERROR)
+    try:
+        # Clear first so switching projection never trips over the old bounds.
+        context.project_controller.set_geo_bounds(None)
+        context.project_controller.set_geo_projection(projection)
+        context.project_controller.set_geo_bounds(bounds)
+    except ValueError as error:
+        return CommandResponse(str(error), MessageType.ERROR)
+    return CommandResponse(
+        f"Map location set to west {west}, south {south}, east {east}, north {north} ({projection}).",
+        MessageType.NORMAL,
+    )
+
+
+@register_command("project.location.clear", args=[])
+def cmd_project_location_clear(context: ApplicationContext) -> CommandResponse:
+    """Forgets the map location; the GeoJSON exports then fit the map to the whole globe."""
+    context.project_controller.set_geo_bounds(None)
+    return CommandResponse("Map location cleared.", MessageType.NORMAL)

@@ -62,6 +62,10 @@ class Project:
         self.jagged_style = config.JAGGED_STYLE_DEFAULT
         # Merge provinces smaller than this many pixels into a neighbour (0 = off)
         self.min_province_px = config.MIN_PROVINCE_PX_DEFAULT
+        # Where the map lies on Earth, for the GeoJSON exports:
+        # (west, south, east, north) in degrees, or None when unknown.
+        self.geo_bounds: tuple[float, float, float, float] | None = None
+        self.geo_projection = config.GEO_PROJECTION_DEFAULT
 
         # Filled in by province generation: the province pixel map and its
         # border graph ({province_id: {"neighbours": {id: border_px}, "coastal": bool}}).

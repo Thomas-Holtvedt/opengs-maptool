@@ -549,6 +549,128 @@ def region_border_lengths(
     return counts
 
 
+def merge_small_islands(
+        pmap: ds.RegionPixelMap, land_mask: ds.BooleanMaskMap,
+        group_by_index: dict[int, object], type_by_index: dict[int, str],
+        min_share: float,
+    ) -> int:
+    """Merge island provinces that are small for their territory into a neighbour.
+
+    Every island keeps its own province by default, so an archipelago (Greece,
+    Norway's coast) became dozens of tiny provinces, more so the larger the
+    provinces are meant to be. An island province - one that alone owns every
+    landmass it sits on - smaller than min_share of the average land province
+    of its group (territory) is merged into the nearest province of the same
+    group, measured coast to coast. Smallest islands go first and the target can
+    be another island, so neighbouring islands gather into one province until
+    it is big enough; an island near the mainland joins the coastal province.
+
+    Only "land" provinces take part, and nothing crosses its group. The merged
+    province is made of several islands (exclaves), never of split pieces of one
+    landmass. Returns the number of provinces merged away.
+    """
+    import heapq
+    from scipy.ndimage import binary_dilation
+
+    if min_share <= 0 or not (pmap >= 0).any():
+        return 0
+
+    land_ids = np.array(sorted(i for i, t in type_by_index.items() if t == "land"), dtype=np.int64)
+    if land_ids.size == 0:
+        return 0
+    highest = int(pmap.max()) + 1
+    is_land = np.zeros(highest + 1, dtype=bool)
+    is_land[land_ids[land_ids <= highest]] = True
+
+    flat = pmap.ravel()
+    valid = flat >= 0
+    sizes = np.bincount(flat[valid], minlength=highest + 1)
+
+    # Which land provinces share a landmass with another land province.
+    landmass, _ = ndlabel(land_mask)
+    land_px = valid & land_mask.ravel()
+    land_px &= is_land[np.where(valid, flat, highest)]
+    # One key per (landmass, province) pixel; neighbouring pixels nearly always
+    # repeat the key, so drop runs before the (sorting) unique.
+    keys = landmass.ravel()[land_px].astype(np.int64) * (highest + 1) + flat[land_px]
+    if keys.size:
+        keys = keys[np.r_[True, keys[1:] != keys[:-1]]]
+    keys = np.unique(keys)
+    pair_landmass, pair_province = keys // (highest + 1), keys % (highest + 1)
+    owners_per_landmass = np.bincount(pair_landmass, minlength=int(landmass.max()) + 1)
+    shared = np.zeros(highest + 1, dtype=bool)
+    shared[pair_province[owners_per_landmass[pair_landmass] > 1]] = True
+
+    # Coast pixels are where islands and their nearest neighbours meet.
+    coast = land_mask & binary_dilation(~land_mask, iterations=1)
+    cy, cx = np.nonzero(coast & (pmap >= 0))
+    coast_owner = pmap[cy, cx].astype(np.int64)
+    keep = is_land[coast_owner]
+    cy, cx, coast_owner = cy[keep], cx[keep], coast_owner[keep]
+
+    groups: dict[object, list[int]] = {}
+    for index in land_ids.tolist():
+        if index <= highest and sizes[index] > 0:
+            groups.setdefault(group_by_index.get(index), []).append(index)
+
+    windows = region_windows(pmap)
+    merged = 0
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        threshold = min_share * sizes[members].sum() / len(members)
+        member_set = set(members)
+        in_group = np.isin(coast_owner, members)
+        if not in_group.any():
+            continue
+        points = np.column_stack([cx[in_group], cy[in_group]]).astype(np.float32)
+        owner = coast_owner[in_group].copy()  # current owner, updated on merge
+        tree = cKDTree(points)
+
+        size = {m: int(sizes[m]) for m in members}
+        island = {m for m in members if not shared[m]}
+        box = {m: list(windows[m]) for m in members if m in windows}
+        heap = [(size[m], m) for m in island if size[m] < threshold]
+        heapq.heapify(heap)
+        alive = set(members)
+
+        while heap:
+            current_size, index = heapq.heappop(heap)
+            if index not in alive or current_size != size[index] or size[index] >= threshold:
+                continue
+            own = np.flatnonzero(owner == index)
+            if own.size == 0:
+                continue
+            target = -1
+            k = min(len(points), 16)
+            while target < 0:
+                dist, idx = tree.query(points[own], k=k)
+                dist, idx = np.atleast_2d(dist), np.atleast_2d(idx)
+                other = owner[idx] != index
+                if other.any():
+                    best = np.argmin(np.where(other, dist, np.inf))
+                    target = int(owner[idx.ravel()[best]])
+                elif k >= len(points):
+                    break
+                else:
+                    k = min(len(points), k * 4)
+            if target < 0 or target not in member_set:
+                continue
+
+            y0, y1, x0, x1 = box[index]
+            view = pmap[y0:y1, x0:x1]
+            view[view == index] = target
+            owner[owner == index] = target
+            t = box[target]
+            box[target] = [min(t[0], y0), max(t[1], y1), min(t[2], x0), max(t[3], x1)]
+            size[target] += size.pop(index)
+            alive.discard(index)
+            merged += 1
+            if target in island and size[target] < threshold:
+                heapq.heappush(heap, (size[target], target))
+    return merged
+
+
 def merge_small_regions(
         pmap: ds.RegionPixelMap, min_pixels: int,
         progress_controller: ProgressController | None = None,
@@ -639,6 +761,59 @@ def province_adjacency(
                 result[province_id]["coastal"] = True
 
     return result
+def region_pmap_from_image(
+        image: Image.Image | None, region_data: list[ds.RegionMetadata] | None,
+    ) -> ds.RegionPixelMap | None:
+    """Rebuild a pixel map from a province or territory image and its metadata.
+
+    Every region has its own colour, so the colour of a pixel names its
+    region. Pixels whose colour belongs to no region (sea, unclaimed) get -1.
+    """
+    if image is None or not region_data:
+        return None
+
+    pixels = np.array(image.convert("RGB"), dtype=np.int32)
+    keys = (pixels[..., 0] << 16) | (pixels[..., 1] << 8) | pixels[..., 2]
+
+    lut_keys = np.array(
+        [(d.R << 16) | (d.G << 8) | d.B for d in region_data], dtype=np.int32,
+    )
+    lut_values = np.array([d._pmap_index for d in region_data], dtype=np.int32)
+    order = np.argsort(lut_keys)
+    lut_keys, lut_values = lut_keys[order], lut_values[order]
+
+    flat = keys.ravel()
+    position = np.clip(np.searchsorted(lut_keys, flat), 0, len(lut_keys) - 1)
+    matched = lut_keys[position] == flat
+    return np.where(matched, lut_values[position], -1).astype(np.int32).reshape(keys.shape)
+
+
+def restore_province_maps(project: Project) -> None:
+    """Rebuild project.province_pmap and project.province_adjacency.
+
+    Neither is stored in a saved project; both follow exactly from the province
+    image and metadata, so they are rebuilt on load. Without this the
+    definitions export of a reopened project has no neighbours or coastal flag.
+    """
+    pmap = region_pmap_from_image(project.province_image, project.province_data)
+    project.province_pmap = pmap
+    if pmap is None:
+        project.province_adjacency = None
+        return
+
+    land_mask = None
+    if project.land_image is not None:
+        land_arr = np.array(project.land_image.convert("RGB"))
+        if land_arr.shape[:2] == pmap.shape:
+            land_mask = ~is_sea_color(project, land_arr)
+
+    project.province_adjacency = province_adjacency(
+        pmap,
+        {d._pmap_index: d.province_id for d in project.province_data if d.province_id},
+        land_mask,
+    )
+
+
 def fill_unassigned(pmap: ds.RegionPixelMap, mask: ds.BooleanMaskMap) -> int:
     """Assign every remaining mask pixel from its nearest assigned neighbour."""
     missing = mask & (pmap < 0)
@@ -908,8 +1083,8 @@ def repair_cross_component_leaks(
 
     Border pixels pick the nearest region, and across a narrow strait that can
     be a region of the other shore, leaving a few pixels of it on a landmass
-    that belongs to someone else. A landmass that is wholly an exclave of one
-    region (no region has its main body there) is left alone.
+    that belongs to someone else. A landmass where no region has its main body
+    is an exclave and goes whole to one region: the one holding most of it.
 
     Returns the number of pixels reassigned.
     """
@@ -938,19 +1113,34 @@ def repair_cross_component_leaks(
     main_comp = np.full(region_bounds, -1, dtype=np.int64)
     main_comp[sorted_reg[first]] = p_comp[order][first]
 
-    # A landmass with no region's main body is a whole exclave: keep it.
+    # A landmass with no region's main body is an exclave, and it belongs to
+    # one region as a whole. A boundary line across a small island can leave a
+    # seed on one half only, the other half then filled from across the water:
+    # hand the whole island to the region holding most of it (lowest index on
+    # a tie, so a fixed seed keeps giving the same map). No region has its main
+    # body here, so this moves no region's main body.
     owned = np.zeros(num_components + 1, dtype=bool)
     owned[main_comp[main_comp >= 0]] = True
+    moved = 0
+    holders = np.bincount(p_comp, minlength=num_components + 1)
+    for comp in np.flatnonzero(~owned & (holders > 1)):
+        if comp == 0:
+            continue
+        here = p_comp == comp
+        regions, sizes = p_reg[here], counts[here]
+        winner = int(regions[np.lexsort((regions, -sizes))[0]])
+        on_comp = (flat_comp == comp) & (flat_region >= 0) & (flat_region != winner)
+        moved += int(on_comp.sum())
+        pmap[on_comp.reshape(pmap.shape)] = winner
 
     pixel_main = np.full(flat_comp.shape, -1, dtype=np.int64)
     pixel_main[valid] = main_comp[reg_vals]
     leaked = valid & (flat_comp != pixel_main) & owned[flat_comp]
     if not leaked.any():
-        return 0
+        return moved
 
     leaked_y, leaked_x = np.nonzero(leaked.reshape(pmap.shape))
     comp_of_leak = labeled[leaked_y, leaked_x]
-    moved = 0
     for comp in np.unique(comp_of_leak):
         sel = comp_of_leak == comp
         comp_ys, comp_xs = np.nonzero(labeled == comp)

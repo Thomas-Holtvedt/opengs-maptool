@@ -2,7 +2,7 @@
 TITLE = "OpenGS - Map Tool"
 WINDOW_SIZE_WIDTH = 1100
 WINDOW_SIZE_HEIGHT = 950
-VERSION = "0.4"
+VERSION = "0.5"
 
 # Land Province slider
 LAND_PROVINCES_MIN = 100
@@ -51,6 +51,12 @@ LLOYD_ITERATIONS = 4
 # so the territory count is not multiplied by every tiny speck of land.
 TERRITORY_ISLAND_SEED_MIN_SHARE = 0.25
 
+# Island provinces smaller than this share of the average land province of
+# their territory are merged into the nearest province of that territory, so an
+# archipelago becomes a few island groups instead of a province per island.
+# Scales with province density: larger provinces gather more islands. 0 = off.
+PROVINCE_ISLAND_MERGE_MIN_SHARE = 0.5
+
 # Jagged Land Border Amplitud Factor
 JAGGED_BORDER_LAND_AMPLITUDE_DEFAULT = 12  # fraction of avg seed spacing used as noise.  Slider value (divided by ..._DIVISOR = 0.12)
 JAGGED_BORDER_LAND_AMPLITUDE_MIN = 0
@@ -97,6 +103,17 @@ MIN_PROVINCE_PX_TICK = 10
 MIN_PROVINCE_PX_STEP = 1
 MIN_PROVINCE_PX_DEFAULT = 0
 JAGGED_SEED = None              # None -> a new pattern each run, int -> reproducible
+
+# Map location for the GeoJSON exports: the image's projection. The edges
+# themselves (west, south, east, north) are a project setting.
+GEO_PROJECTION_EQUIRECTANGULAR = "equirectangular"
+GEO_PROJECTION_MERCATOR = "mercator"
+GEO_PROJECTION_DEFAULT = GEO_PROJECTION_EQUIRECTANGULAR
+GEO_PROJECTION_LABELS = {
+    GEO_PROJECTION_EQUIRECTANGULAR: "Latitude/longitude grid (equirectangular)",
+    GEO_PROJECTION_MERCATOR: "Web Mercator (web maps, map tiles)",
+}
+MERCATOR_MAX_LATITUDE = 85.0511287798
 
 # Reproducible maps: None = a new map every run, any int = the same map.
 # Seeds seed placement, Lloyd relaxation and (when JAGGED_SEED is unset) the

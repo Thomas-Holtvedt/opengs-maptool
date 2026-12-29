@@ -23,6 +23,7 @@ from opengs_maptool.logic.export_module import (
 from opengs_maptool.logic.province_generator import generate_province_map
 from opengs_maptool.logic.territory_generator import generate_territory_map
 from opengs_maptool.logic.utils import province_adjacency, region_border_lengths
+from opengs_maptool.services.project_service import ProjectService
 
 
 def test_border_lengths_counts_left_right_neighbours():
@@ -141,6 +142,21 @@ def test_province_definitions_without_adjacency_are_unchanged(tmp_path):
     assert "neighbours" not in data["PRV_1"]
 
 
+def _to_px(collection, lon, lat):
+    """Back from GeoJSON longitude/latitude to pixel coordinates (equirectangular)."""
+    g = collection["opengs_georeference"]
+    assert g["projection"] == "equirectangular"
+    west, south, east, north = g["bounds"]
+    return (
+        round((lon - west) / (east - west) * g["width"], 6),
+        round((north - lat) / (north - south) * g["height"], 6),
+    )
+
+
+def _signed_area(ring):
+    return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:])) / 2
+
+
 def test_border_geojson_has_one_closed_polygon_per_province(tmp_path):
     project = _project_with_two_provinces()
     path = tmp_path / "borders.geojson"
@@ -158,10 +174,8 @@ def test_border_geojson_has_one_closed_polygon_per_province(tmp_path):
         for polygon in feature["geometry"]["coordinates"]:
             ring = polygon[0]
             assert ring[0] == ring[-1], "ring must be closed"
-            xs = [p[0] for p in ring]
-            ys = [p[1] for p in ring]
-            assert min(xs) >= 0 and max(xs) <= 30
-            assert min(ys) >= 0 and max(ys) <= 20
+            pixels = [_to_px(collection, lon, lat) for lon, lat in ring]
+            assert all(0 <= x <= 30 and 0 <= y <= 20 for x, y in pixels)
 
 
 def test_border_geojson_falls_back_to_the_province_image(tmp_path):
@@ -246,3 +260,192 @@ def test_border_geojson_keeps_tiny_sliver_provinces(tmp_path):
         ring = feature["geometry"]["coordinates"][0][0]
         assert ring[0] == ring[-1]
         assert len(ring) >= 4
+
+
+def test_reopened_project_keeps_the_border_graph(tmp_path):
+    """The map and border graph are not saved; loading must rebuild them as they were."""
+    _write_inputs(tmp_path)
+    context = ApplicationContext()
+    assert context.import_service.import_land_image(str(tmp_path / "land.png")) is None
+    assert context.import_service.import_boundary_image(str(tmp_path / "boundary.png")) is None
+    assert context.import_service.import_density_image(str(tmp_path / "density.png")) is None
+    assert context.import_service.import_terrain_image(str(tmp_path / "terrain.png")) is None
+
+    project = context.project
+    project.land_territory_density, project.oceanic_territory_density = 10, 4
+    project.land_province_density, project.oceanic_province_density = 70, 20
+    generate_territory_map(context, ProgressController("territories"))
+    generate_province_map(context, ProgressController("provinces"))
+    assert project.province_adjacency
+
+    path = tmp_path / "saved.gsmap"
+    ProjectService().save(project, str(path))
+    reopened = ProjectService().load(str(path))
+
+    assert reopened.province_pmap is not None
+    assert np.array_equal(reopened.province_pmap, project.province_pmap)
+    assert reopened.province_adjacency == project.province_adjacency
+
+    export_province_definitions(reopened, str(tmp_path / "provinces.json"), ExportFormat.JSON)
+    data = json.loads((tmp_path / "provinces.json").read_text())
+    assert all("neighbours" in entry and "coastal" in entry for entry in data.values())
+
+
+def test_border_geojson_one_pixel_piece_stays_one_pixel(tmp_path):
+    """A 1 px piece used to be written as the bounding box of the whole province."""
+    project = _project_with_two_provinces()
+    project.province_pmap[2, 25] = 1  # a stray pixel of PRV_1 far inside PRV_2
+    path = tmp_path / "borders.geojson"
+
+    export_border_geojson(project, str(path))
+
+    collection = json.loads(path.read_text(encoding="utf-8"))
+    prv_1 = next(f for f in collection["features"] if f["properties"]["id"] == "PRV_1")
+    pieces = prv_1["geometry"]["coordinates"]
+    assert len(pieces) == 2
+    stray = [
+        polygon for polygon in pieces
+        if all(24 <= x <= 26 and 1 <= y <= 3
+               for x, y in (_to_px(collection, lon, lat) for lon, lat in polygon[0]))
+    ]
+    assert len(stray) == 1, "the stray pixel must be written as a 1 px square where it is"
+
+
+def test_border_geojson_follows_rfc7946(tmp_path):
+    """Longitude/latitude within range, north up, exterior rings counterclockwise."""
+    project = _project_with_two_provinces()
+    path = tmp_path / "borders.geojson"
+
+    export_border_geojson(project, str(path))
+
+    collection = json.loads(path.read_text(encoding="utf-8"))
+    points = []
+    for feature in collection["features"]:
+        for polygon in feature["geometry"]["coordinates"]:
+            ring = polygon[0]
+            assert all(-180 <= lon <= 180 and -90 <= lat <= 90 for lon, lat in ring)
+            assert _signed_area(ring) > 0, "exterior rings must be counterclockwise"
+            points.extend(ring)
+
+    # Pixel row 0 is the top of the map, so it must be the northernmost latitude.
+    top = [lat for lon, lat in points if _to_px(collection, lon, lat)[1] == 0]
+    assert top and max(top) == max(lat for _, lat in points)
+
+
+def test_border_geojson_cuts_a_hole_for_an_enclosed_province(tmp_path):
+    """A lake inside a province is a hole in it, not covered by it."""
+    project = _project_with_two_provinces()
+    project.province_pmap[6:12, 4:10] = 2  # PRV_2 now also sits inside PRV_1
+    path = tmp_path / "borders.geojson"
+
+    export_border_geojson(project, str(path))
+
+    collection = json.loads(path.read_text(encoding="utf-8"))
+    prv_1 = next(f for f in collection["features"] if f["properties"]["id"] == "PRV_1")
+    (polygon,) = prv_1["geometry"]["coordinates"]
+    assert len(polygon) == 2, "outline plus one hole"
+    hole = polygon[1]
+    assert _signed_area(hole) < 0, "holes must be clockwise"
+    pixels = [_to_px(collection, lon, lat) for lon, lat in hole]
+    assert all(3 <= x <= 10 and 5 <= y <= 12 for x, y in pixels)
+
+
+def _ring_area(ring):
+    return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1])) / 2
+
+
+def _assert_simple_and_exact(mask):
+    from opengs_maptool.logic.export_module import _mask_polygons
+
+    polygons = _mask_polygons(mask)
+    total = 0.0
+    for shell, *holes in polygons:
+        for ring in (shell, *holes):
+            assert len(set(ring)) == len(ring), "a ring must never touch itself"
+        total += _ring_area(shell) + sum(_ring_area(h) for h in holes)
+    assert total == mask.sum(), "the polygons must cover exactly the mask's pixels"
+    return polygons
+
+
+def test_trace_keeps_diagonal_pixels_apart():
+    mask = np.array([[1, 0], [0, 1]], dtype=bool)
+    polygons = _assert_simple_and_exact(mask)
+    assert len(polygons) == 2
+
+
+def test_trace_splits_a_pinched_ring_into_shell_and_hole():
+    # The gap in the middle reaches the outside only through a corner.
+    mask = np.array([
+        [1, 1, 1, 0],
+        [1, 0, 1, 1],
+        [1, 1, 0, 1],
+        [0, 1, 1, 1],
+    ], dtype=bool)
+    polygons = _assert_simple_and_exact(mask)
+    assert len(polygons) == 1
+
+
+def test_trace_random_masks_are_valid():
+    rng = np.random.default_rng(0)
+    for _ in range(300):
+        h, w = rng.integers(1, 10, 2)
+        _assert_simple_and_exact(rng.random((h, w)) < 0.5)
+
+
+def test_border_geojson_neighbours_share_their_border(tmp_path):
+    """Both sides of a border use the same points, so there are no gaps or overlaps."""
+    project = _project_with_two_provinces()
+    path = tmp_path / "borders.geojson"
+
+    export_border_geojson(project, str(path))
+
+    collection = json.loads(path.read_text(encoding="utf-8"))
+    points = {
+        f["properties"]["id"]: {tuple(p) for poly in f["geometry"]["coordinates"] for p in poly[0]}
+        for f in collection["features"]
+    }
+    shared = points["PRV_1"] & points["PRV_2"]
+    assert {_to_px(collection, *p) for p in shared} == {(16, 0), (16, 20)}
+
+
+def test_territory_border_geojson_matches_the_territory_map(tmp_path):
+    from opengs_maptool.logic.export_module import export_territory_border_geojson
+
+    _write_inputs(tmp_path)
+    context = ApplicationContext()
+    assert context.import_service.import_land_image(str(tmp_path / "land.png")) is None
+    assert context.import_service.import_boundary_image(str(tmp_path / "boundary.png")) is None
+    assert context.import_service.import_density_image(str(tmp_path / "density.png")) is None
+    assert context.import_service.import_terrain_image(str(tmp_path / "terrain.png")) is None
+
+    project = context.project
+    project.land_territory_density, project.oceanic_territory_density = 10, 4
+    project.land_province_density, project.oceanic_province_density = 70, 20
+    generate_territory_map(context, ProgressController("territories"))
+    generate_province_map(context, ProgressController("provinces"))
+
+    path = tmp_path / "territories.geojson"
+    export_territory_border_geojson(project, str(path))
+    collection = json.loads(path.read_text(encoding="utf-8"))
+
+    features = {f["properties"]["id"]: f for f in collection["features"]}
+    assert set(features) == {t.territory_id for t in project.territory_data}
+    g = collection["opengs_georeference"]
+    west, south, east, north = g["bounds"]
+    scale = (east - west) / g["width"] * (north - south) / g["height"]
+    pmap = project.territory_pmap
+    for territory in project.territory_data:
+        feature = features[territory.territory_id]
+        assert feature["properties"]["type"] == territory.territory_type.value
+        assert feature["properties"]["provinces"] == list(territory.province_ids or [])
+        area = sum(
+            _signed_area(poly[0]) + sum(_signed_area(h) for h in poly[1:])
+            for poly in feature["geometry"]["coordinates"]
+        ) / scale
+        assert round(area) == int((pmap == territory._pmap_index).sum())
+
+    # Without the pixel map (an old save), it is rebuilt from the territory image.
+    project.territory_pmap = None
+    export_territory_border_geojson(project, str(tmp_path / "from_image.geojson"))
+    rebuilt = json.loads((tmp_path / "from_image.geojson").read_text(encoding="utf-8"))
+    assert rebuilt["features"] == collection["features"]
