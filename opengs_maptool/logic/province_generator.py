@@ -14,8 +14,8 @@ from scipy.ndimage import label as ndlabel
 from opengs_maptool.controllers.progress_controller import NULL_PROGRESS, ProgressController
 from opengs_maptool.logic.numb_gen import NumberSeries
 from opengs_maptool.logic.utils import (
-    clear_used_colors, color_from_id, create_region_map, region_windows,
-    repair_region_fragments,
+    clear_used_colors, color_from_id, create_region_map, province_adjacency,
+    region_windows,
 )
 import opengs_maptool.logic.datastructure as ds
 from opengs_maptool.simple_types import TabName
@@ -261,16 +261,13 @@ def generate_province_map(
             all_metadata.extend(metadata)
             start_index = next_index
 
-        # Provinces can end up split in two: lake provinces are merged in after
-        # the land pass, and per-territory assignment only sees one territory.
-        # Keep the largest piece of each province and hand orphan pieces to the
-        # province that surrounds them.
-        repair_region_fragments(
-            province_pmap, NULL_PROGRESS,
-            type_by_index={
-                d._pmap_index: d.province_type.value
-                for d in all_metadata if d.province_type is not None
-            },
+        # Keep the finished map and its border graph, so exports can look up
+        # neighbours and coastlines without re-deriving them from the image.
+        project.province_pmap = province_pmap
+        project.province_adjacency = province_adjacency(
+            province_pmap,
+            {d._pmap_index: d.province_id for d in all_metadata if d.province_id},
+            masks.land_mask,
         )
 
     with progress_controller.execute_phase(phase5) as sub_progress5:

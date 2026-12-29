@@ -1,5 +1,6 @@
 from __future__ import annotations
 from PIL import Image
+from numpy.typing import NDArray
 import json
 import csv
 import cv2
@@ -183,10 +184,18 @@ def export_province_definitions(project: Project, path: str, fmt: ExportFormat) 
         return
 
     has_terrain = any((d.province_terrain is not None) for d in province_data)
+    adjacency = project.province_adjacency or {}
 
     data: dict[str, dict[str, Any]] = {}
     for d in province_data:
-        data[d.province_id] = d.serialize_province_json(include_terrain=has_terrain)
+        entry = d.serialize_province_json(include_terrain=has_terrain)
+        link = adjacency.get(d.province_id)
+        if link:
+            neighbours = sorted(link["neighbours"], key=lambda k: (-link["neighbours"][k], k))
+            entry["neighbours"] = neighbours
+            entry["border_px"] = {k: link["neighbours"][k] for k in neighbours}
+            entry["coastal"] = bool(link["coastal"])
+        data[d.province_id] = entry
 
     if fmt in (ExportFormat.JSON, ExportFormat.YAML, ExportFormat.XML):
         if fmt == ExportFormat.JSON:
@@ -202,6 +211,10 @@ def export_province_definitions(project: Project, path: str, fmt: ExportFormat) 
 
                 for key, value in info.items():
                     element = ET.SubElement(province_element, key)
+                    if isinstance(value, list):
+                        value = ", ".join(str(item) for item in value)
+                    elif isinstance(value, dict):
+                        value = json.dumps(value)
                     element.text = str(value)
 
             rough_xml = ET.tostring(root, encoding="unicode")
@@ -215,10 +228,16 @@ def export_province_definitions(project: Project, path: str, fmt: ExportFormat) 
             w = csv.writer(f, delimiter=';')
             keys = ds.RegionMetadata.PROVINCE_JSON_KEYS_WITH_TERRAIN if has_terrain else ds.RegionMetadata.PROVINCE_JSON_KEYS_WITHOUT_TERRAIN
             keys = ("id", *keys)
+            if adjacency:
+                # border_px is a mapping per province, which a CSV cell cannot hold
+                keys = (*keys, "neighbours", "coastal")
             w.writerow(keys)
 
             for province_id, info in data.items():
-                w.writerow(_get_csv_row_values(keys, info, id_value=province_id, id_key="id"))
+                row = info
+                if adjacency:
+                    row = {**info, "neighbours": " ".join(info.get("neighbours", []))}
+                w.writerow(_get_csv_row_values(keys, row, id_value=province_id, id_key="id"))
 
 def _get_csv_row_values(keys: tuple[str, ...], data: dict[str, Any], id_value: Any, id_key: str = "id") -> list[Any]:
     values = []
@@ -264,3 +283,80 @@ def _export_svg(path: str, source_image: Image.Image, data: list[ds.RegionMetada
             drawing.add(drawing.polygon(points, fill=color_hex, stroke="none", id=region_id))
 
     drawing.save()
+
+
+def export_border_geojson(project: Project, path: str) -> None:
+    """Write the province borders as GeoJSON, one MultiPolygon per province.
+
+    Traced from the province pixel map and simplified, so the borders can be
+    opened and edited in a GIS tool instead of only existing as a raster.
+    """
+    province_data = project.province_data
+    if not province_data:
+        LOGGING_SERVICE.loggers.export.send("No province data to export.")
+        return
+
+    pmap = project.province_pmap
+    if pmap is None:
+        pmap = _province_pmap_from_image(project)
+    if pmap is None:
+        LOGGING_SERVICE.loggers.export.send("No province map to trace the borders from.")
+        return
+
+    features = []
+    for meta in province_data:
+        mask = (pmap == meta._pmap_index).astype(np.uint8)
+        if not mask.any():
+            continue
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        polygons = []
+        for contour in contours:
+            approx = cv2.approxPolyDP(contour, 0.6, True)
+            ring = [[float(point[0][0]), float(point[0][1])] for point in approx]
+            if len(ring) < 3:
+                # Simplifying collapses a sliver province to a line; keep the
+                # unsimplified outline so no province is missing from the file.
+                ring = [[float(point[0][0]), float(point[0][1])] for point in contour]
+            if len(ring) < 3:
+                x, y, w, h = cv2.boundingRect(mask)
+                ring = [[float(x), float(y)], [float(x + w), float(y)],
+                        [float(x + w), float(y + h)], [float(x), float(y + h)]]
+            ring.append(ring[0])
+            polygons.append([ring])
+        if not polygons:
+            continue
+        features.append({
+            "type": "Feature",
+            "properties": {
+                "id": meta.province_id,
+                "terrain": meta.province_terrain,
+                "type": meta.province_type.value if meta.province_type else None,
+            },
+            "geometry": {"type": "MultiPolygon", "coordinates": polygons},
+        })
+
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"type": "FeatureCollection", "features": features}, f)
+
+
+def _province_pmap_from_image(project: Project) -> NDArray[Any] | None:
+    """Rebuild the province pixel map from a province image and its metadata."""
+    image = project.province_image
+    province_data = project.province_data
+    if image is None or not province_data:
+        return None
+
+    pixels = np.array(image.convert("RGB"), dtype=np.int32)
+    keys = (pixels[..., 0] << 16) | (pixels[..., 1] << 8) | pixels[..., 2]
+
+    lut_keys = np.array(
+        [(d.R << 16) | (d.G << 8) | d.B for d in province_data], dtype=np.int32,
+    )
+    lut_values = np.array([d._pmap_index for d in province_data], dtype=np.int32)
+    order = np.argsort(lut_keys)
+    lut_keys, lut_values = lut_keys[order], lut_values[order]
+
+    flat = keys.ravel()
+    position = np.clip(np.searchsorted(lut_keys, flat), 0, len(lut_keys) - 1)
+    matched = lut_keys[position] == flat
+    return np.where(matched, lut_values[position], -1).astype(np.int32).reshape(keys.shape)

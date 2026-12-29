@@ -448,6 +448,26 @@ project.save [--path PATH]
 
 ## Province
 
+### `province.borders.export`
+
+Exports the province borders as GeoJSON MultiPolygons.
+
+**Usage**
+
+```text
+province.borders.export <path>
+```
+
+**Arguments**
+
+#### `<path>`
+
+- Type: `str`
+- Required positional argument
+- Description: The path to export the province borders to as GeoJSON.
+
+---
+
 ### `province.definitions.export`
 
 Exports province definitions. Accepted formats: JSON, CSV, YAML, XML.

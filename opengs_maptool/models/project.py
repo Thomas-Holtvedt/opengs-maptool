@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 import opengs_maptool.config as config
 import opengs_maptool.logic.datastructure as ds
 
@@ -60,6 +60,11 @@ class Project:
         self.province_density_strength = config.DENSITY_STRENGTH_DEFAULT
         # "single_octave" (classic, default) or "fractal"
         self.jagged_style = config.JAGGED_STYLE_DEFAULT
+
+        # Filled in by province generation: the province pixel map and its
+        # border graph ({province_id: {"neighbours": {id: border_px}, "coastal": bool}}).
+        self.province_pmap: ds.RegionPixelMap | None = None
+        self.province_adjacency: dict[str, dict[str, Any]] | None = None
         self.province_jagged_land_amplitude = config.JAGGED_BORDER_LAND_AMPLITUDE_DEFAULT
         self.province_jagged_ocean_amplitude = config.JAGGED_BORDER_OCEAN_AMPLITUDE_DEFAULT
         self.province_exclude_ocean = False
