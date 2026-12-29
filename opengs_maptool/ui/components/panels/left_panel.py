@@ -187,6 +187,17 @@ class LeftPanel(QWidget):
             ),
             (
                 TabName.PROVINCE,
+                ProjectAttribute.min_province_px,
+                "Merge Provinces Smaller Than:",
+                config.MIN_PROVINCE_PX_MIN,
+                config.MIN_PROVINCE_PX_MAX,
+                config.MIN_PROVINCE_PX_TICK,
+                config.MIN_PROVINCE_PX_STEP,
+                self._context.project_controller.set_min_province_px,
+                None,
+            ),
+            (
+                TabName.PROVINCE,
                 ProjectAttribute.province_jagged_land_amplitude,
                 "Jagged Land Borders Strength:",
                 config.JAGGED_BORDER_LAND_AMPLITUDE_MIN,
@@ -770,6 +781,7 @@ class LeftPanel(QWidget):
             ProjectAttribute.province_jagged_land_amplitude,
             ProjectAttribute.province_jagged_ocean_amplitude,
             ProjectAttribute.jagged_style,
+            ProjectAttribute.min_province_px,
         }:
             self._refresh_tab_view(TabName.PROVINCE, update_images=False)
 

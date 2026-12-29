@@ -89,6 +89,10 @@ class ProjectService:
                 if style in config.JAGGED_STYLE_LABELS:
                     project.jagged_style = style
 
+                min_px = settings.get("min_province_px")
+                if isinstance(min_px, int) and min_px >= 0:
+                    project.min_province_px = min_px
+
             return project
 
 
@@ -142,6 +146,7 @@ class ProjectService:
                 "naval_terrains": {k: list(v) for k, v in project.naval_terrains.items()},
                 "lake_terrains": {k: list(v) for k, v in project.lake_terrains.items()},
                 "jagged_style": project.jagged_style,
+                "min_province_px": project.min_province_px,
             }
 
             zip.writestr("settings.json", json.dumps(settings, indent=4))
