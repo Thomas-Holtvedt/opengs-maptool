@@ -46,6 +46,11 @@ MAX_IMAGE_PIXELS = 300000000
 # Generation algorithm
 LLOYD_ITERATIONS = 4
 
+# An island smaller than this share of the average territory area is not
+# given a territory of its own: it joins the nearest territory (as an exclave),
+# so the territory count is not multiplied by every tiny speck of land.
+TERRITORY_ISLAND_SEED_MIN_SHARE = 0.25
+
 # Jagged Land Border Amplitud Factor
 JAGGED_BORDER_LAND_AMPLITUDE_DEFAULT = 12  # fraction of avg seed spacing used as noise.  Slider value (divided by ..._DIVISOR = 0.12)
 JAGGED_BORDER_LAND_AMPLITUDE_MIN = 0
@@ -84,6 +89,11 @@ JAGGED_DETAIL = 1.1             # spectral falloff: higher = smoother, softer bo
 JAGGED_VARIATION = 0.6          # 0 = every border wobbles alike, 1 = strong variety
 JAGGED_MIN_WAVELENGTH = 2.0     # px, finest feature the field may produce
 JAGGED_SEED = None              # None -> a new pattern each run, int -> reproducible
+
+# Reproducible maps: None = a new map every run, any int = the same map.
+# Seeds seed placement, Lloyd relaxation and (when JAGGED_SEED is unset) the
+# border warp, so the same inputs give the same map.
+PROJECT_SEED: int | None = None
 
 # Number Series
 PROVINCE_ID_PREFIX = "PRV"

@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from typing import Any
 from PIL import Image
 from scipy.ndimage import label as ndlabel
-from opengs_maptool.controllers.progress_controller import ProgressController
+from opengs_maptool.controllers.progress_controller import NULL_PROGRESS, ProgressController
 from opengs_maptool.logic.numb_gen import NumberSeries
 from opengs_maptool.logic.utils import (
     clear_used_colors, color_from_id, create_region_map, province_adjacency,
@@ -238,6 +238,8 @@ def generate_province_map(
                 density=terr_density, density_strength=terr_density_strength,
                 amplitude_factor=amplitude_factor,
                 jagged_style=project.jagged_style,
+                seed_salt=terr._pmap_index + 1,
+                join_mask=terr_mask,
             )
 
             # Tag each province with its parent territory, and move the centroids
