@@ -87,6 +87,7 @@ def generate_territory_map(
             density=density_arr, density_strength=density_strength,
             amplitude_factor=land_amplitude_factor,
             jagged_style=project.jagged_style,
+            seed_salt=1,
             join_mask=masks.land_mask,
             min_component_seed_px=land_island_min_px,
         )
@@ -104,6 +105,7 @@ def generate_territory_map(
                 density=sea_density, density_strength=sea_density_strength,
                 amplitude_factor=ocean_amplitude_factor,
                 jagged_style=project.jagged_style,
+                seed_salt=2,
                 join_mask=masks.sea_mask,
                 min_component_seed_px=sea_island_min_px,
             )
