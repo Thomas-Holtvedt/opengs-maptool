@@ -1,9 +1,12 @@
 from __future__ import annotations
-from typing import TYPE_CHECKING
+from threading import Event
+from typing import TYPE_CHECKING, Callable
+from PyQt6.QtCore import Qt, QThreadPool
 
 if TYPE_CHECKING:
     from opengs_maptool.context import ApplicationContext
 
+from opengs_maptool.controllers.task_controller import ThreadSlotOccupiedError, ThreadTask
 from opengs_maptool.services.command_core import register_command
 from opengs_maptool.models.command_response import CommandResponse
 from opengs_maptool.models.message import MessageType
@@ -40,12 +43,7 @@ def cmd_project_open(context: ApplicationContext, path: str, force: bool = False
             MessageType.ERROR
         )
 
-    try:
-        context.project_controller.load_project(path)
-    except Exception as error:
-        return CommandResponse(f"Failed to open project file, possibly because of an incompatible format: {error}", MessageType.ERROR)
-
-    return CommandResponse("Project was opened", MessageType.NORMAL)
+    return _run_file_task(context.project_controller.start_loading, path, "Project was opened")
 
 @register_command(
     "project.save",
@@ -54,22 +52,54 @@ def cmd_project_open(context: ApplicationContext, path: str, force: bool = False
 def cmd_project_save(context: ApplicationContext, path: str) -> CommandResponse:
     """Saves the current project to a target path if supplied or the already set path."""
     if path == "":
-        try:
-            successful = context.project_controller.save_project()
-        except Exception as error:
-            return CommandResponse(f"Failed to save project file: {error}", MessageType.ERROR)
-        if not successful:
+        path = context.project.file_path
+        if path is None:
             return CommandResponse(
                 "The current project has never been saved. Please provide a file path argument [--path PATH] the first time.",
                 MessageType.ERROR
             )
 
-    try:
-        context.project_controller.save_project_as(path)
-    except Exception as error:
-        return CommandResponse(f"Failed to save project file: {error}", MessageType.ERROR)
+    return _run_file_task(context.project_controller.start_saving, path, "Project was saved")
 
-    return CommandResponse("Project was saved", MessageType.NORMAL)
+def _run_file_task(start: Callable[..., None], path: str, success_message: str) -> CommandResponse:
+    """Start loading or saving a project and wait for the outcome.
+
+    Commands run in a background thread, so waiting does not block the UI.
+    """
+    finished = Event()
+    response = CommandResponse("The task was cancelled.", MessageType.ERROR)
+
+    def on_success(_result) -> None:
+        nonlocal response
+        response = CommandResponse(success_message, MessageType.NORMAL)
+        finished.set()
+
+    def on_error(error: BaseException) -> None:
+        nonlocal response
+        response = CommandResponse(str(error), MessageType.ERROR)
+        finished.set()
+
+    def connect_signals(task: ThreadTask) -> None:
+        # Direct: this thread is blocked below and could not process queued signals.
+        direct = Qt.ConnectionType.DirectConnection
+        task.signals.task_successful.connect(on_success, direct)
+        task.signals.task_error.connect(on_error, direct)
+        task.signals.task_cancelled.connect(finished.set, direct)
+
+    try:
+        start(path, connect_signals)
+    except ThreadSlotOccupiedError as error:
+        return CommandResponse(str(error), MessageType.ERROR)
+
+    # Lend this thread's place in the pool to the task, which could otherwise
+    # never start on a machine with a single CPU core.
+    thread_pool = QThreadPool.globalInstance()
+    thread_pool.releaseThread()
+    try:
+        finished.wait()
+    finally:
+        thread_pool.reserveThread()
+    return response
 
 @register_command(
     "project.name.set",

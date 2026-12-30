@@ -1,10 +1,13 @@
 from __future__ import annotations
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable
 if TYPE_CHECKING:
     from opengs_maptool.context import ApplicationContext
 
+import copy
 from enum import Enum, auto
 from PyQt6.QtCore import QObject, pyqtSignal
+from opengs_maptool.controllers.progress_controller import NULL_PROGRESS, ProgressController
+from opengs_maptool.controllers.task_controller import ThreadSlotOccupiedError, ThreadTask, ThreadTaskSlot
 from opengs_maptool.models.project import Project
 from opengs_maptool.services.project_service import ProjectService
 from opengs_maptool.logic import datastructure as ds
@@ -62,6 +65,24 @@ class ProjectAttribute(Enum):
     province_jagged_ocean_amplitude = auto()
     province_exclude_ocean = auto()
 
+class ProjectFileError(Exception):
+    """Raised when a project file cannot be opened."""
+
+def _snapshot(project: Project) -> Project:
+    """Copy what can be changed in place while the project is being saved.
+
+    Images and pixel maps are only ever replaced as a whole, so they are shared.
+    """
+    snapshot = copy.copy(project)
+    for attribute in ("land_terrains", "naval_terrains", "lake_terrains"):
+        setattr(snapshot, attribute, dict(getattr(project, attribute)))
+    # Province generation assigns new province_ids lists to the territories.
+    for attribute in ("territory_data", "province_data"):
+        data = getattr(project, attribute)
+        if data is not None:
+            setattr(snapshot, attribute, [copy.copy(region) for region in data])
+    return snapshot
+
 class ProjectController(QObject):
     """Coordinate project lifecycle actions between UI context and project service."""
 
@@ -82,26 +103,74 @@ class ProjectController(QObject):
         return project
 
 
-    def load_project(self, path: str) -> Project:
-        # TODO: fix bug: last save path is not reset after new project loading
-        project = self._project_service.load(path)
+    def load_project(self, path: str, progress_controller: ProgressController = NULL_PROGRESS) -> Project:
+        try:
+            project = self._project_service.load(path, progress_controller)
+        except Exception as error:
+            raise ProjectFileError(f"Cannot open this file, possibly because of an incompatible format: {error}") from error
         self._context.project = project
         for attribute in ProjectAttribute:
             self._notify_project_modified(attribute, set_modified=False) # don't accidentally mark as modified
         return project
 
 
-    def save_project(self) -> bool:
-        if self._context.project.file_path is None:
-            return False
+    def save_project(self, path: str, progress_controller: ProgressController = NULL_PROGRESS) -> None:
+        project = self._context.project
+        was_modified = project.modified
+        # The project can be edited while it is being saved. Reset the flag before
+        # copying, so an edit from here on counts as an unsaved change.
+        project.modified = False
+        try:
+            self._project_service.save(_snapshot(project), path, progress_controller)
+        except BaseException: # includes TaskCancelledInterrupt
+            project.modified = project.modified or was_modified
+            raise
+        project.file_path = path
 
-        self._project_service.save(self._context.project, self._context.project.file_path)
-        return True
+
+    def start_loading(self, path: str, before_start_callback: Callable[[ThreadTask], None] | None = None) -> None:
+        """
+        Load a project in a background task. The current project stays until loading succeeded.
+        Raises:
+            ThreadSlotOccupiedError: If a project is already being loaded or saved.
+        """
+        self._start_file_task(
+            self.load_project, "Opening project", ThreadTaskSlot.load_project, path, before_start_callback)
 
 
-    def save_project_as(self, path: str) -> bool:
-        self._project_service.save(self._context.project, path)
-        return True
+    def start_saving(self, path: str, before_start_callback: Callable[[ThreadTask], None] | None = None) -> None:
+        """
+        Save the current project in a background task.
+        Raises:
+            ThreadSlotOccupiedError: If a project is already being loaded or saved.
+        """
+        self._start_file_task(
+            self.save_project, "Saving project", ThreadTaskSlot.save_project, path, before_start_callback)
+
+
+    def is_file_task_running(self) -> bool:
+        """True while a project is being loaded or saved."""
+        return any(
+            self._context.task_controller.is_thread_slot_occupied(slot)
+            for slot in (ThreadTaskSlot.load_project, ThreadTaskSlot.save_project)
+        )
+
+
+    def _start_file_task(
+            self, function: Callable[..., Any], title: str, slot: ThreadTaskSlot, path: str,
+            before_start_callback: Callable[[ThreadTask], None] | None,
+        ) -> None:
+        if self.is_file_task_running():
+            raise ThreadSlotOccupiedError("A project is already being opened or saved.")
+        self._context.task_controller.start_task(
+            function=function,
+            title=title,
+            slot=slot,
+            provide_progress_controller=True,
+            pos_args=[path],
+            kw_args={},
+            before_start_callback=before_start_callback,
+        )
 
 
     def get_project(self) -> Project:

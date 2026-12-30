@@ -174,6 +174,11 @@ CONSOLE_ERROR_COLOR = "#cf1322"
 # Re-enabled as soon as the job finishes, fails or is cancelled.
 GUARDRAILS = True
 
+# Remaining time shown on progress notifications, in seconds
+REMAINING_TIME_WINDOW = 10.0          # speed is averaged over this long
+REMAINING_TIME_MIN_ELAPSED = 1.0      # no estimate before this, it would be a guess
+REMAINING_TIME_SAMPLE_INTERVAL = 0.1
+
 # Others
 GITHUB_URL = "https://github.com/Thomas-Holtvedt/opengs-maptool"
 CONSOLE_HELP_URL = f"{GITHUB_URL}/tree/v{VERSION}/docs/console_guide.md"

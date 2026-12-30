@@ -87,7 +87,7 @@ def test_create_project_emits_refresh_for_every_attribute(controller):
 def test_load_project_emits_refresh_without_marking_project_modified(controller):
     loaded = Project(name="Loaded")
     controller._context.project.modified = True
-    controller._project_service.load = lambda path: loaded
+    controller._project_service.load = lambda path, progress_controller: loaded
     emitted = []
     controller.project_was_modified.connect(emitted.append)
 

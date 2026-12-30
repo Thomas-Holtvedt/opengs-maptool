@@ -134,6 +134,7 @@ def test_retire_after_cancel_request_shows_cancelling():
     toast.status_label = MagicMock()
     toast.close_btn = MagicMock()
     toast._set_status_tone = MagicMock()
+    toast._stop_remaining_time = MagicMock()
 
     toast.on_retired()
 

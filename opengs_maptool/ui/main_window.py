@@ -14,12 +14,12 @@ from opengs_maptool.ui.components.panels.right_panel import RightPanel
 from opengs_maptool.ui.components.tab import Tab
 from opengs_maptool.ui.image_display import ImageDisplay
 from opengs_maptool.controllers.project_controller import ProjectAttribute
+from opengs_maptool.controllers.task_controller import ThreadTaskSlot
 from opengs_maptool.ui.file_dialogs import pick_open_project, pick_save_project
-from opengs_maptool.ui.modals.error_modal import ErrorModal
 from opengs_maptool.ui.modals.project_details_modal import ProjectDetailsModal
 from opengs_maptool.ui.modals.save_modal import SaveModal
 from opengs_maptool.ui.modals.stopping_tasks_modal import StoppingTasksModal
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEventLoop, Qt
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (QMainWindow, QWidget,
                              QHBoxLayout, QTabWidget, QVBoxLayout,
@@ -31,6 +31,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._app = app
         self._context = app.context
+        self._is_closing = False
 
         self._update_window_title(ProjectAttribute.name)
         self.setMinimumSize(800, 600)
@@ -41,6 +42,24 @@ class MainWindow(QMainWindow):
 
         # Refresh UI when context reports project-level changes.
         self._context.project_controller.project_was_modified.connect(self._update_window_title)
+
+        self._context.task_controller.thread_task_slot_occupied.connect(self._on_thread_slot_updated)
+        self._context.task_controller.thread_task_slot_freed.connect(self._on_thread_slot_updated)
+
+    def _on_thread_slot_updated(self, slot: ThreadTaskSlot) -> None:
+        """Lock what would conflict with a project being loaded or saved."""
+        if slot not in (ThreadTaskSlot.load_project, ThreadTaskSlot.save_project):
+            return
+
+        is_idle = not self._context.project_controller.is_file_task_running()
+        for action in (self.action_new, self.action_open, self.action_save, self.action_save_as):
+            action.setEnabled(is_idle)
+
+        # The loaded project replaces the current one, so edits would be lost.
+        is_loading = self._context.task_controller.is_thread_slot_occupied(ThreadTaskSlot.load_project)
+        self.action_open_project_details.setEnabled(not is_loading)
+        self._left_panel.set_controls_enabled(not is_loading)
+        self._right_panel.setEnabled(not is_loading)
 
     def _update_window_title(self, attribute: ProjectAttribute):
         if attribute == ProjectAttribute.name:
@@ -83,8 +102,8 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self._tabs)
 
         # Right panel
-        right_panel = RightPanel(self._context, self)
-        splitter.addWidget(right_panel)
+        self._right_panel = RightPanel(self._context, self)
+        splitter.addWidget(self._right_panel)
 
         splitter.setSizes([400, 900, 300])
         splitter.setChildrenCollapsible(False)
@@ -230,19 +249,18 @@ class MainWindow(QMainWindow):
         if not filename:
             return
 
-        try:
-            self._context.project_controller.load_project(filename)
-        except Exception:
-            error_text = "Cannot open this file, incompatible format"
-            error_modal = ErrorModal(self, error_text)
-            error_modal.exec()
+        # Errors are shown by the task notification
+        self._context.project_controller.start_loading(filename)
 
 
     def _save_project(self) -> bool:
-        if self._context.project_controller.save_project():
-            return True
+        """Start saving in the background. Returns False if no file was chosen."""
+        path = self._context.project.file_path
+        if path is None:
+            return self._save_project_as()
 
-        return self._save_project_as()
+        self._context.project_controller.start_saving(path)
+        return True
 
 
     def _save_project_as(self) -> bool:
@@ -251,8 +269,26 @@ class MainWindow(QMainWindow):
         if not filename:
             return False
 
-        self._context.project_controller.save_project_as(filename)
+        self._context.project_controller.start_saving(filename)
         return True
+
+
+    def _wait_for_file_task(self) -> None:
+        """Wait until the project is loaded or saved, if it is. The window keeps repainting."""
+        project_controller = self._context.project_controller
+        if not project_controller.is_file_task_running():
+            return
+
+        loop = QEventLoop()
+
+        def on_freed(slot: ThreadTaskSlot) -> None:
+            if not project_controller.is_file_task_running():
+                loop.quit()
+
+        task_controller = self._context.task_controller
+        task_controller.thread_task_slot_freed.connect(on_freed)
+        loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        task_controller.thread_task_slot_freed.disconnect(on_freed)
 
 
     def _open_project_details(self):
@@ -268,7 +304,11 @@ class MainWindow(QMainWindow):
         response = save_modal.exec()
 
         if response == SaveModal.StandardButton.Save:
-            return self._save_project()
+            if not self._save_project():
+                return False
+            self._wait_for_file_task()
+            # Still modified if the save failed or was cancelled
+            return not self._context.project_controller.is_project_modified()
         elif response == SaveModal.StandardButton.Discard:
             return True
         else:
@@ -276,7 +316,19 @@ class MainWindow(QMainWindow):
 
 
     def closeEvent(self, event):
-        if self._confirm_discarded_changes():
+        if self._is_closing: # closed again while waiting below
+            event.ignore()
+            return
+
+        self._is_closing = True
+        try:
+            # Stopping the tasks below would cancel a running save
+            self._wait_for_file_task()
+            can_close = self._confirm_discarded_changes()
+        finally:
+            self._is_closing = False
+
+        if can_close:
             # Ask running background tasks to stop and wait briefly.
             # If the modal times out the user can choose to force quit.
             modal = StoppingTasksModal(self)

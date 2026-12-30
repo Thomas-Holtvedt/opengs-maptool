@@ -12,6 +12,8 @@ class ThreadTaskSlot(Enum):
     generate_territory_map = auto()
     generate_province_map = auto()
     execute_command = auto()
+    load_project = auto()
+    save_project = auto()
 
 class TaskSignals(QObject):
     task_error = pyqtSignal(BaseException)

@@ -23,6 +23,7 @@ dependencies = [
     "svgwrite>=1.4.3",
     "promise>=2.3",
     "webcolors>=25.10.0",
+    "tqdm>=4.70.2",
 ]
 
 classifiers = [

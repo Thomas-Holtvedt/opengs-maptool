@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QGraphicsOpacityEffect, QWidget
 )
 from opengs_maptool.models.progress_status import ProgressStatus
+from opengs_maptool.models.remaining_time import RemainingTimeEstimator, format_remaining_time
 from opengs_maptool.ui.modals.error_modal import ErrorModal
 
 
@@ -40,6 +41,13 @@ class TaskToastWidget(QFrame):
         self.status_label = QLabel("Starting...")
         self.status_label.setObjectName("statusLabel")
 
+        self.remaining_label = QLabel()
+        self.remaining_label.setObjectName("remainingLabel")
+        self._remaining_time = RemainingTimeEstimator()
+        self._remaining_timer = QTimer(self)
+        self._remaining_timer.setInterval(1000)
+        self._remaining_timer.timeout.connect(self._update_remaining_time)
+
         self.close_btn = QPushButton("x")
         self.close_btn.setObjectName("closeBtn")
         self.close_btn.setFixedSize(22, 22)
@@ -48,6 +56,7 @@ class TaskToastWidget(QFrame):
 
         top_row.addWidget(self.title_label)
         top_row.addStretch()
+        top_row.addWidget(self.remaining_label)
         top_row.addWidget(self.close_btn)
 
         self.progress_bar = QProgressBar()
@@ -160,7 +169,7 @@ class TaskToastWidget(QFrame):
                 QLabel#titleLabel {{
                     font-weight: 600;
                 }}
-                QLabel#statusLabel {{
+                QLabel#statusLabel, QLabel#remainingLabel {{
                     color: {t['muted']};
                 }}
                 QPushButton#closeBtn {{
@@ -229,8 +238,19 @@ class TaskToastWidget(QFrame):
         self._set_status_tone("muted", bold=False)
         self._is_active = True
         self.close_btn.show()
+        self._remaining_time.update(status)
+        self._remaining_timer.start()
+
+    def _update_remaining_time(self) -> None:
+        seconds = self._remaining_time.get_seconds()
+        self.remaining_label.setText("" if seconds is None else format_remaining_time(seconds))
+
+    def _stop_remaining_time(self) -> None:
+        self._remaining_timer.stop()
+        self.remaining_label.clear()
 
     def on_progress_updated(self, status: ProgressStatus, steps_increased: int) -> None:
+        self._remaining_time.update(status)
         self.progress_bar.setRange(0, status.total_steps)
         self.progress_bar.setValue(status.completed_steps)
 
@@ -254,6 +274,7 @@ class TaskToastWidget(QFrame):
         self._task_signals = signals
 
     def on_success(self, result: object) -> None:
+        self._stop_remaining_time()
         self.progress_bar.setValue(self.progress_bar.maximum())
         self.status_label.setText("Completed")
         self._set_status_tone("success")
@@ -264,6 +285,7 @@ class TaskToastWidget(QFrame):
 
     def on_error(self, error: BaseException) -> None:
         self._last_error = error
+        self._stop_remaining_time()
         self.progress_bar.hide()
         self.status_label.setText(f"Failed: {str(error)}")
         self._set_status_tone("error")
@@ -280,6 +302,7 @@ class TaskToastWidget(QFrame):
         if not self._is_active:
             return
         self._cancel_requested = True
+        self._stop_remaining_time()
         self.status_label.setText("Cancelling...")
         self._set_status_tone("warning")
         # Keep the cancel button visible but disabled to indicate request sent
@@ -307,6 +330,7 @@ class TaskToastWidget(QFrame):
 
     def on_cancelled(self) -> None:
         """Called when the worker thread reports it has exited due to cancellation."""
+        self._stop_remaining_time()
         self._is_active = False
         self.progress_bar.hide()
         self.status_label.setText("Cancelled")

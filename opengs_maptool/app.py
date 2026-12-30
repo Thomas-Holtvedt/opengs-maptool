@@ -5,6 +5,7 @@ from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 
 from opengs_maptool.context import ApplicationContext
+from opengs_maptool.services.terminal_progress_service import TerminalProgressService
 
 # Also valid in the released builds: PyInstaller unpacks the assets to the same
 # place relative to this module (see --add-data in release.yml).
@@ -29,3 +30,4 @@ class App(QApplication):
         self.setWindowIcon(_load_app_icon())
 
         self.context = ApplicationContext()
+        self._terminal_progress = TerminalProgressService(self.context.task_controller)

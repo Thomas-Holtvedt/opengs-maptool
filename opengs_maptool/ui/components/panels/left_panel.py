@@ -96,6 +96,10 @@ class LeftPanel(QWidget):
         self._context.task_controller.thread_task_slot_freed.connect(self._on_thread_slot_freed)
         self._context.project_controller.project_was_modified.connect(self._on_project_modification)
 
+    def set_controls_enabled(self, enabled: bool) -> None:
+        """Enable everything but the task notifications, which can be cancelled any time."""
+        self._scroll.setEnabled(enabled)
+
     def _create_generation_sliders(self) -> None:
         slider_specs = (
             (
