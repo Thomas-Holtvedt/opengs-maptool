@@ -49,6 +49,11 @@ where = ["."]
 [tool.setuptools.package-data]
 opengs_maptool = ["**/*"]
 
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
 [tool.setuptools]
 include-package-data = true
 

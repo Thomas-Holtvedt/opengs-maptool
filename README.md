@@ -35,12 +35,16 @@ The macOS build is for Apple Silicon. On an Intel Mac, use Option 2.
 These builds aren't code signed, so Windows and macOS will warn you the first time you open one.
 On Windows pick "More info" then "Run anyway", on macOS right-click the app and choose "Open".
 
-### Option 2:
-1. [Download Python](https://www.python.org/downloads/) if not installed (Version 3.12 and up)
+### Option 2 (run from source):
+1. [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
 2. Clone the repository
-3. Download the necessary libraries and install by running `pip install .` in your terminal, 
-inside the project directory
-4. Start project by running `python -m opengs_maptool.main` (can be run from any directory, except if you use a venv)
+3. Start the project by running this in your terminal, inside the project directory:
+
+```bash
+uv run -m opengs_maptool.main
+```
+
+The first run downloads the necessary libraries, and Python (version 3.12 and up) if you don't have it. Later runs start straight away.
 
 ## How to use the tool
 ### Land Image
