@@ -1,4 +1,4 @@
-<img width="350" height="350" alt="ogs-mt-logo" src="https://github.com/user-attachments/assets/d03854c8-c2e1-468f-9f8a-269f498d169c" />
+<img width="350" height="350" alt="ogs-mt-logo" src="docs/images/logo.png" />
 
 # Open Grand Strategy - Map Tool 
 The OpenGS Map Tool is a specialized utility designed to streamline the creation of map data for use in grand strategy games. 

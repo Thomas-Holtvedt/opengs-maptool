@@ -111,15 +111,17 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: pytest -q
 
-      # --icon needs a .ico on Windows and a .icns on macOS. Linux has no
-      # equivalent, so it is left off there.
+      # --icon needs a .ico on Windows and a .icns on macOS. Linux executables
+      # cannot carry an icon, so it is left off there. --add-data ships the icon
+      # that the app sets on its windows at startup, on every platform.
       - name: Build (Windows)
         if: runner.os == 'Windows'
         run: >
           pyinstaller --noconfirm --clean --onefile --windowed
           --name "${{ env.APP_NAME }}"
-          --icon ogs-mt-icon-master.ico
+          --icon opengs_maptool/assets/icon.ico
           --collect-all qtawesome
+          --add-data opengs_maptool/assets:opengs_maptool/assets
           --exclude-module tkinter --exclude-module tkinterdnd2 --exclude-module pytest
           opengs_maptool/main.py
 
@@ -128,8 +130,9 @@ jobs:
         run: >
           pyinstaller --noconfirm --clean --onefile --windowed
           --name "${{ env.APP_NAME }}"
-          --icon ogs-mt-icon-master.icns
+          --icon opengs_maptool/assets/icon.icns
           --collect-all qtawesome
+          --add-data opengs_maptool/assets:opengs_maptool/assets
           --exclude-module tkinter --exclude-module tkinterdnd2 --exclude-module pytest
           opengs_maptool/main.py
 
@@ -139,6 +142,7 @@ jobs:
           pyinstaller --noconfirm --clean --onefile --windowed
           --name "${{ env.APP_NAME }}"
           --collect-all qtawesome
+          --add-data opengs_maptool/assets:opengs_maptool/assets
           --exclude-module tkinter --exclude-module tkinterdnd2 --exclude-module pytest
           opengs_maptool/main.py
 
