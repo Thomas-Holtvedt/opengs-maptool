@@ -1,5 +1,7 @@
+from math import floor
+from typing import Callable
 from PIL import Image
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QPoint, Qt, pyqtSignal
 from PyQt6.QtGui import QImage, QPixmap, QPainter
 from PyQt6.QtWidgets import (
     QGraphicsView,
@@ -8,6 +10,8 @@ from PyQt6.QtWidgets import (
 )
 
 class ImageDisplay(QGraphicsView):
+    image_changed = pyqtSignal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
 
@@ -20,6 +24,9 @@ class ImageDisplay(QGraphicsView):
         self._scene.addItem(self._pixmap_item)
 
         self._image = None
+        # Set while an eyedropper is active, see start_color_picking.
+        self._on_color_picked: Callable[[tuple[int, int, int]], None] | None = None
+        self._on_picking_stopped: Callable[[], None] | None = None
         self._zoom = 1.0
         self._min_zoom = 0.1
         self._max_zoom = 20.0
@@ -47,6 +54,7 @@ class ImageDisplay(QGraphicsView):
             self._scene.setSceneRect(0, 0, 0, 0)
             self._zoom = 1.0
             self.resetTransform()
+            self.image_changed.emit()
             return
 
         # A same-sized replacement (e.g. a regenerated map) keeps the camera.
@@ -72,6 +80,59 @@ class ImageDisplay(QGraphicsView):
 
         if not keep_view:
             self._fit_image()
+
+        self.image_changed.emit()
+
+    def start_color_picking(
+            self, on_picked: Callable[[tuple[int, int, int]], None],
+            on_stopped: Callable[[], None],
+        ) -> None:
+        """Make left clicks report the color of the clicked pixel instead of panning.
+
+        Stays active until stop_color_picking is called or another picker takes
+        over; on_stopped is called in both cases.
+        """
+        self.stop_color_picking()
+        self._on_color_picked = on_picked
+        self._on_picking_stopped = on_stopped
+        self.setDragMode(QGraphicsView.DragMode.NoDrag)
+        self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+
+    def stop_color_picking(self) -> None:
+        if self._on_color_picked is None:
+            return
+
+        on_stopped = self._on_picking_stopped
+        self._on_color_picked = None
+        self._on_picking_stopped = None
+        self.viewport().unsetCursor()
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        on_stopped()
+
+    def _color_at(self, position: QPoint) -> tuple[int, int, int] | None:
+        """Color of the image pixel at a viewport position, None outside the image.
+
+        Read from the image itself, not the screen, so zoom and smoothing do
+        not affect it.
+        """
+        if self._image is None:
+            return None
+
+        point = self.mapToScene(position)
+        x, y = floor(point.x()), floor(point.y())
+        if not (0 <= x < self._image.width and 0 <= y < self._image.height):
+            return None
+        return self._image.getpixel((x, y))[:3]
+
+    def mousePressEvent(self, event):
+        if self._on_color_picked is not None and event.button() == Qt.MouseButton.LeftButton:
+            color = self._color_at(event.position().toPoint())
+            if color is not None:
+                self._on_color_picked(color)
+            event.accept()
+            return
+
+        super().mousePressEvent(event)
 
     def wheelEvent(self, event):
         """Zoom in and out using the scroll wheel"""
@@ -123,6 +184,11 @@ class ImageDisplay(QGraphicsView):
 
     def mouseDoubleClickEvent(self, event):
         """Reset zoom on double click"""
+        if self._on_color_picked is not None:
+            # Two quick picks, not a request to reset the zoom.
+            self.mousePressEvent(event)
+            return
+
         if event.button() == Qt.MouseButton.LeftButton:
             self.reset_zoom()
             event.accept()

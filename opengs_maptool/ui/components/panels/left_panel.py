@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QButtonGroup, QFormLayout, QGroupBox, QLabel, QLineEdit, QPushButton,
+    QButtonGroup, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QRadioButton, QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QStackedWidget
 )
 
@@ -33,7 +33,7 @@ from opengs_maptool.logic.province_generator import generate_province_map
 from opengs_maptool.models.project import Project
 from opengs_maptool.simple_types import TabName
 from opengs_maptool.ui.buttons import (
-    create_button, create_checkbox, create_slider, ColorPickerButton
+    create_button, create_checkbox, create_slider, ColorPickerButton, EyedropperButton
 )
 from opengs_maptool.ui.file_dialogs import (
     pick_open_image, pick_save_data, pick_save_geojson, pick_save_image
@@ -56,7 +56,7 @@ class LeftPanel(QWidget):
         self._project_checkboxes: dict[ProjectAttribute, Any] = {}
         self._export_buttons_by_attribute: dict[ProjectAttribute, list[QPushButton]] = {}
 
-        self.setMinimumWidth(280)
+        self.setMinimumWidth(340)
         self._layout = QVBoxLayout(self)
 
         self._scroll = QScrollArea()
@@ -439,22 +439,30 @@ class LeftPanel(QWidget):
             self._context.project.land_color, self, "Land Color")
         land_color_btn.colorChanged.connect(self._update_land_color)
         self._land_color_buttons[ProjectAttribute.land_color] = land_color_btn
-        settings_layout.addRow("Land color:", land_color_btn)
+        settings_layout.addRow("Land color:", self._with_eyedropper(land_color_btn))
 
         ocean_color_btn = ColorPickerButton(
             self._context.project.ocean_color, self, "Ocean Color")
         ocean_color_btn.colorChanged.connect(self._update_ocean_color)
         self._land_color_buttons[ProjectAttribute.ocean_color] = ocean_color_btn
-        settings_layout.addRow("Ocean color:", ocean_color_btn)
+        settings_layout.addRow("Ocean color:", self._with_eyedropper(ocean_color_btn))
 
         lake_color_btn = ColorPickerButton(
             self._context.project.lake_color, self, "Lake Color")
         lake_color_btn.colorChanged.connect(self._update_lake_color)
         self._land_color_buttons[ProjectAttribute.lake_color] = lake_color_btn
-        settings_layout.addRow("Lake color:", lake_color_btn)
+        settings_layout.addRow("Lake color:", self._with_eyedropper(lake_color_btn))
 
         settings_group.setLayout(settings_layout)
         self._content_layout.addWidget(settings_group)
+
+    def _with_eyedropper(self, color_button: ColorPickerButton) -> QHBoxLayout:
+        """Put an eyedropper for the land image next to a color button."""
+        row = QHBoxLayout()
+        row.addWidget(color_button, stretch=1)
+        row.addWidget(EyedropperButton(
+            color_button, self._main_window.get_image_display(TabName.LAND)))
+        return row
 
     def _display_boundary_content(self):
         # Boundary actions group
@@ -538,7 +546,8 @@ class LeftPanel(QWidget):
 
 
     def _display_terrain_content(self):
-        terrain_content = TerrainContent(self._context)
+        terrain_content = TerrainContent(
+            self._context, self._main_window.get_image_display(TabName.TERRAIN))
         self._import_buttons.append(terrain_content.get_import_button())
         
         self._content_layout.addWidget(terrain_content)

@@ -3,8 +3,9 @@ from PyQt6.QtCore import QSize, Qt
 import qtawesome as qta
 from opengs_maptool.context import ApplicationContext
 import opengs_maptool.logic.datastructure as ds
-from opengs_maptool.ui.buttons import ColorPickerButton, create_button
+from opengs_maptool.ui.buttons import ColorPickerButton, EyedropperButton, create_button
 from opengs_maptool.ui.file_dialogs import pick_open_image
+from opengs_maptool.ui.image_display import ImageDisplay
 from opengs_maptool.ui.modals.error_modal import ErrorModal
 from opengs_maptool.ui.separators import create_separator
 
@@ -33,11 +34,12 @@ class _TerrainTable(QTableWidget):
 
 
 class TerrainContent(QWidget):
-    def __init__(self, context: ApplicationContext):
+    def __init__(self, context: ApplicationContext, image_display: ImageDisplay):
         super().__init__()
         self.setContentsMargins(0, 0, 0, 0)
 
         self._context = context
+        self._image_display = image_display
         self._import_terrain_btn: QPushButton = None
 
         self._init_ui()
@@ -107,15 +109,16 @@ class TerrainContent(QWidget):
         return settings_group
 
     def _create_terrain_table(self, terrain_dict: dict[str, ds.ColorTuple]) -> QTableWidget:
-        table = _TerrainTable(len(terrain_dict), 3)
+        table = _TerrainTable(len(terrain_dict), 4)
         table.setSizeAdjustPolicy(QTableWidget.SizeAdjustPolicy.AdjustToContents)
-        table.setHorizontalHeaderLabels(["Terrain", "Color", ""])
+        table.setHorizontalHeaderLabels(["Terrain", "Color", "", ""])
 
         header = table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        header.resizeSection(2, 36)
+        for column in (2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            header.resizeSection(column, 30)
         
         table.verticalHeader().setVisible(False)
 
@@ -124,14 +127,7 @@ class TerrainContent(QWidget):
             terrain_name_item = self._create_terrain_name_item(terrain_name)
             table.setItem(row, 0, terrain_name_item)
 
-            # Add color picker button
-            color_btn = ColorPickerButton(color, self, f"New Color")
-            color_btn.colorChanged.connect(
-                lambda new_color, item=terrain_name_item:
-                    self._update_terrain_color(item, new_color, terrain_dict)
-            )
-
-            table.setCellWidget(row, 1, color_btn)
+            self._add_color_buttons(table, row, color, terrain_name_item, terrain_dict)
 
             # Add delete button
             delete_btn_container = self._create_delete_button(terrain_name_item, table, terrain_dict)
@@ -141,13 +137,25 @@ class TerrainContent(QWidget):
                 if delete_btn:
                     delete_btn.setEnabled(False)
 
-            table.setCellWidget(row, 2, delete_btn_container)
+            table.setCellWidget(row, 3, delete_btn_container)
 
         table.itemChanged.connect(
             lambda item: self._rename_terrain(item, table, terrain_dict) if item.column() == 0 else None
         )
 
         return table
+
+    def _add_color_buttons(
+            self, table: QTableWidget, row: int, color: ds.ColorTuple,
+            item: QTableWidgetItem, terrain_dict: dict[str, ds.ColorTuple],
+        ) -> None:
+        """Add the color picker button and its eyedropper to a terrain row."""
+        color_btn = ColorPickerButton(color, self, "New Color")
+        color_btn.colorChanged.connect(
+            lambda new_color: self._update_terrain_color(item, new_color, terrain_dict)
+        )
+        table.setCellWidget(row, 1, color_btn)
+        table.setCellWidget(row, 2, EyedropperButton(color_btn, self._image_display))
 
     def _create_delete_button(self, item: QTableWidgetItem, table: QTableWidget, terrain_dict: dict[str, ds.ColorTuple]) -> QWidget:
         delete_btn = QPushButton()
@@ -180,11 +188,10 @@ class TerrainContent(QWidget):
         terrain_item = self._create_terrain_name_item(new_terrain_name)
         table.setItem(new_row_index, 0, terrain_item)
 
-        color_btn = ColorPickerButton(new_terrain_color, self, "New Color")
-        table.setCellWidget(new_row_index, 1, color_btn)
+        self._add_color_buttons(table, new_row_index, new_terrain_color, terrain_item, terrain_dict)
 
         delete_btn = self._create_delete_button(terrain_item, table, terrain_dict)
-        table.setCellWidget(new_row_index, 2, delete_btn)
+        table.setCellWidget(new_row_index, 3, delete_btn)
 
         # Update the terrain dictionary with the new terrain
         terrain_dict[new_terrain_name] = new_terrain_color
@@ -256,7 +263,7 @@ class TerrainContent(QWidget):
         can_delete = table.rowCount() > 1
 
         for row in range(table.rowCount()):
-            container = table.cellWidget(row, 2)
+            container = table.cellWidget(row, 3)
             if container:
                 delete_btn = container.findChild(QPushButton)
                 if delete_btn:

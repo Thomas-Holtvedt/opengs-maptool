@@ -57,6 +57,8 @@ By default:
 - Everything that is not ocean is treated as land during generation
 
 All three colors can be changed in the editor, on the "Settings" group of this tab.
+Click a color to open the color dialog, or use the pipette next to it to pick the color from the image:
+left-click the image to pick, then press the pipette again or right-click to stop.
 The land/ocean/lake densities shown above them are counted per color, so they add
 up to less than 100% when the image contains pixels that match none of the three.
 
@@ -78,7 +80,7 @@ The fourth tab allows you to import a terrain image that assigns terrain types t
 
 Each pixel color maps to a specific terrain type. The terrain is sampled at each province's center point and constrained by province type (land provinces only receive land terrains, ocean provinces only receive naval terrains, etc.).
 
-You can edit the list of terrains for each type.
+You can edit the list of terrains for each type. The pipette next to each color picks it from the terrain image.
 
 Here are the default values: 
 

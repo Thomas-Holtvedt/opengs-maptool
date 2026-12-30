@@ -12,6 +12,7 @@ from opengs_maptool.ui.components.bars.tool_bar import ToolBar
 from opengs_maptool.ui.components.panels.left_panel import LeftPanel
 from opengs_maptool.ui.components.panels.right_panel import RightPanel
 from opengs_maptool.ui.components.tab import Tab
+from opengs_maptool.ui.image_display import ImageDisplay
 from opengs_maptool.controllers.project_controller import ProjectAttribute
 from opengs_maptool.ui.file_dialogs import pick_open_project, pick_save_project
 from opengs_maptool.ui.modals.error_modal import ErrorModal
@@ -97,6 +98,10 @@ class MainWindow(QMainWindow):
 
     def update_current_left_panel(self):
         self._update_left_panel(self._tabs.currentIndex())
+
+
+    def get_image_display(self, tab_name: TabName) -> ImageDisplay:
+        return self._tabs.widget(self._tab_names_by_index.index(tab_name)).get_image_display()
 
 
     def update_all_image_displays(self):
