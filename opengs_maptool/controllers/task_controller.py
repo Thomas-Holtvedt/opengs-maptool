@@ -1,5 +1,6 @@
 from __future__ import annotations
 from enum import Enum, auto
+from functools import partial
 from typing import Any, Callable
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, Qt, pyqtSignal, pyqtSlot, QEventLoop, QTimer
 
@@ -179,6 +180,13 @@ class TaskController(QObject):
             pos_args=tuple(pos_args),
             kw_args=kw_args,
         )
+        # When started from another background task (a console command), these belong
+        # to that thread. It has no event loop, so signals sent to them from the new
+        # task's thread (progress, cancellation) would never arrive.
+        task.signals.moveToThread(self.thread())
+        if task.progress_controller is not None:
+            task.progress_controller.moveToThread(self.thread())
+
         # Occupy the slot
         self._set_slot(slot, task)
 
@@ -200,12 +208,15 @@ class TaskController(QObject):
 
     def _set_slot(self, slot: ThreadTaskSlot, task: ThreadTask) -> None:
         self._slot_tasks[slot] = task
-        task.signals.task_successful.connect(lambda result: self._free_slot(slot))
-        task.signals.task_error.connect(lambda error: self._free_slot(slot))
-        task.signals.task_cancelled.connect(lambda: self._free_slot(slot))
+        # Not a lambda: PyQt runs those in the thread that connected them, which may
+        # be a finished command. A method runs in the thread of its object.
+        free_slot = partial(self._free_slot, slot)
+        task.signals.task_successful.connect(free_slot)
+        task.signals.task_error.connect(free_slot)
+        task.signals.task_cancelled.connect(free_slot)
         self.thread_task_slot_occupied.emit(slot)
 
-    def _free_slot(self, slot: ThreadTaskSlot) -> None:
+    def _free_slot(self, slot: ThreadTaskSlot, _result: object = None) -> None:
         if self.is_thread_slot_occupied(slot):
             del self._slot_tasks[slot]
             self.thread_task_slot_freed.emit(slot)

@@ -178,6 +178,7 @@ class ConsoleWidget(QWidget):
 
         promise = execute_command_string(self._context, command_text)
 
+        loop = QEventLoop()
         response = None
         def callback(r):
             nonlocal response
@@ -186,8 +187,8 @@ class ConsoleWidget(QWidget):
             loop.quit()
         promise.then(callback)
 
-        loop = QEventLoop()
-        loop.exec()
+        if response is None: # invalid commands are answered immediately
+            loop.exec()
 
         return response
 
