@@ -25,7 +25,7 @@ def test_growth_options_beside_the_classic_one():
     assert set(config.REGION_GROWTH_LABELS) == {
         config.REGION_GROWTH_GEODESIC, config.REGION_GROWTH_VORONOI,
     }
-    assert config.REGION_GROWTH_DEFAULT in config.REGION_GROWTH_LABELS
+    assert config.REGION_GROWTH_DEFAULT == config.REGION_GROWTH_VORONOI
     assert "classic" in config.REGION_GROWTH_LABELS[config.REGION_GROWTH_VORONOI].lower()
 
 

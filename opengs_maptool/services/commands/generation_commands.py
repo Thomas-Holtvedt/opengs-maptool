@@ -190,7 +190,7 @@ def cmd_province_min_size_set(context: ApplicationContext, value: int) -> Comman
 @register_command("region.growth.set", args=[
     CommandArgSpec(
         "mode", arg_type=str,
-        description="Region growth mode: 'geodesic' (follow terrain, default here) or 'voronoi' (classic nearest seed).",
+        description="Region growth mode: 'voronoi' (classic nearest seed, default) or 'geodesic' (follow terrain).",
     ),
 ])
 def cmd_region_growth_set(context: ApplicationContext, mode: str) -> CommandResponse:

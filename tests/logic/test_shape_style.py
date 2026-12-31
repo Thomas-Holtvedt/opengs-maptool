@@ -144,6 +144,8 @@ def test_generators_forward_the_shape_style(tmp_path, monkeypatch):
     assert context.import_service.import_terrain_image(str(tmp_path / "terrain.png")) is None
     project.land_territory_density, project.oceanic_territory_density = 6, 0
     project.land_province_density, project.oceanic_province_density = 24, 0
+    # This test watches the geodesic growth path; the default is voronoi.
+    context.project_controller.set_region_growth(config.REGION_GROWTH_GEODESIC)
 
     seen = {"warp": [], "size": [], "feature": []}
     real_geodesic = utils.assign_regions_geodesic

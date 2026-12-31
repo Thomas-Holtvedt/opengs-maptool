@@ -62,7 +62,7 @@ class Project:
         self.jagged_style = config.JAGGED_STYLE_DEFAULT
         # "even" (default) or "varied" region shapes (config.SHAPE_STYLE_PRESETS)
         self.shape_style = config.SHAPE_STYLE_DEFAULT
-        # "geodesic" (follow terrain, default on this branch) or "voronoi" (classic)
+        # "voronoi" (classic nearest seed, default) or "geodesic" (follow terrain)
         self.region_growth = config.REGION_GROWTH_DEFAULT
         # Merge provinces smaller than this many pixels into a neighbour (0 = off)
         self.min_province_px = config.MIN_PROVINCE_PX_DEFAULT
