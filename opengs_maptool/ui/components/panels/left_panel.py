@@ -71,6 +71,7 @@ class LeftPanel(QWidget):
         self._tab_import_buttons: dict[TabName, list[QPushButton]] = {}
         self._generation_slider_widgets: dict[TabName, QWidget] = {}
         self._border_style_buttons: dict[TabName, dict[str, QRadioButton]] = {}
+        self._shape_style_buttons: dict[TabName, dict[str, QRadioButton]] = {}
         self._generation_sliders = {}
 
         self._scroll.setWidget(self._content_widget)
@@ -275,11 +276,47 @@ class LeftPanel(QWidget):
             self._generation_slider_widgets[tab_name].layout().addWidget(style_row)
             self._border_style_buttons[tab_name] = style_buttons
 
+            # Shape style (even / varied) is shared by both levels as well.
+            shape_row = QWidget()
+            shape_layout = QVBoxLayout(shape_row)
+            shape_layout.setContentsMargins(0, 0, 0, 0)
+            shape_layout.addWidget(QLabel("Shape Style:"))
+
+            shape_group = QButtonGroup(shape_row)
+            shape_buttons: dict[str, QRadioButton] = {}
+            for value, label in config.SHAPE_STYLE_LABELS.items():
+                button = QRadioButton(label)
+                button.setChecked(value == self._context.project.shape_style)
+                button.toggled.connect(
+                    lambda checked, value=value: (
+                        checked and self._context.project_controller.set_shape_style(value)
+                    )
+                )
+                shape_group.addButton(button)
+                shape_layout.addWidget(button)
+                shape_buttons[value] = button
+
+            self._generation_slider_widgets[tab_name].layout().addWidget(shape_row)
+            self._shape_style_buttons[tab_name] = shape_buttons
+
     def _update_border_style_buttons(self) -> None:
         """Re-select the project's border style in both tab selectors."""
         style = self._context.project.jagged_style
         for style_buttons in self._border_style_buttons.values():
             button = style_buttons.get(style)
+            if button is None or button.isChecked():
+                continue
+            was_blocked = button.blockSignals(True)
+            try:
+                button.setChecked(True)
+            finally:
+                button.blockSignals(was_blocked)
+
+    def _update_shape_style_buttons(self) -> None:
+        """Re-select the project's shape style in both tab selectors."""
+        style = self._context.project.shape_style
+        for shape_buttons in self._shape_style_buttons.values():
+            button = shape_buttons.get(style)
             if button is None or button.isChecked():
                 continue
             was_blocked = button.blockSignals(True)
@@ -726,6 +763,8 @@ class LeftPanel(QWidget):
         self._update_generation_slider(attribute)
         if attribute == ProjectAttribute.jagged_style:
             self._update_border_style_buttons()
+        if attribute == ProjectAttribute.shape_style:
+            self._update_shape_style_buttons()
 
         color_button = self._land_color_buttons.get(attribute)
         if color_button is not None:
@@ -787,6 +826,7 @@ class LeftPanel(QWidget):
             ProjectAttribute.territory_jagged_land_amplitude,
             ProjectAttribute.territory_jagged_ocean_amplitude,
             ProjectAttribute.jagged_style,
+            ProjectAttribute.shape_style,
             # Generate Territories button are already updated on slot changes
         }:
             self._refresh_tab_view(TabName.TERRITORY, update_images=False)
@@ -803,6 +843,7 @@ class LeftPanel(QWidget):
             ProjectAttribute.province_jagged_land_amplitude,
             ProjectAttribute.province_jagged_ocean_amplitude,
             ProjectAttribute.jagged_style,
+            ProjectAttribute.shape_style,
             ProjectAttribute.min_province_px,
         }:
             self._refresh_tab_view(TabName.PROVINCE, update_images=False)

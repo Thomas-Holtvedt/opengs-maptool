@@ -734,6 +734,26 @@ region.growth.set <mode>
 
 ---
 
+### `region.shape.set`
+
+Sets the shape style used when generating territories and provinces.
+
+**Usage**
+
+```text
+region.shape.set <style>
+```
+
+**Arguments**
+
+#### `<style>`
+
+- Type: `str`
+- Required positional argument
+- Description: Region shape style: 'even' (default) or 'varied'.
+
+---
+
 ## Terrain
 
 ### `terrain.image.import`

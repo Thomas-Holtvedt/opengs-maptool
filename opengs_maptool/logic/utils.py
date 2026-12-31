@@ -1159,8 +1159,12 @@ def assign_regions_geodesic(
         amplitude_factor: float = 0.0,
         jagged_style: str = config.JAGGED_STYLE_DEFAULT,
         rng_seed: int | None = None,
+        domain_warp: float = 0.0,
+        size_variation: float = 0.0,
     ) -> ds.RegionPixelMap:
     """Grow regions over a cost field instead of assigning the nearest seed.
+    domain_warp and size_variation come from the project's shape style
+    (config.SHAPE_STYLE_PRESETS).
 
     Each seed floods at equal speed, but expensive pixels (mountains, terrain
     boundaries) slow the flood down, so regions meet along the landscape rather
@@ -1188,10 +1192,10 @@ def assign_regions_geodesic(
         orig_seeds = np.array(seeds, dtype=np.float32)
         work_seeds = orig_seeds
         warp_dx = warp_dy = None
-        if config.DOMAIN_WARP_AMOUNT > 0:
+        if domain_warp > 0:
             spacing = float(_avg_seed_spacing(orig_seeds)) or 10.0
             cell = config.DOMAIN_WARP_WAVELENGTH * spacing
-            amp = config.DOMAIN_WARP_AMOUNT * spacing
+            amp = domain_warp * spacing
             warp_dx = amp * _smooth_noise_2d(mask.shape, cell, rng)
             warp_dy = amp * _smooth_noise_2d(mask.shape, cell, rng)
             yy, xx = np.indices(mask.shape)
@@ -1223,17 +1227,6 @@ def assign_regions_geodesic(
                 _, (ny_s, nx_s) = distance_transform_edt(~work_mask, return_indices=True)
                 work_seeds[outside, 1] = ny_s[syi[outside], sxi[outside]]
                 work_seeds[outside, 0] = nx_s[syi[outside], sxi[outside]]
-        if config.GEODESIC_COST_NOISE_AMP > 0:
-            spacing = float(_avg_seed_spacing(orig_seeds)) or 10.0
-            noise = _smooth_noise_2d(
-                mask.shape,
-                config.GEODESIC_COST_NOISE_WAVELENGTH * spacing,
-                rng,
-            )
-            work_cost = np.clip(
-                work_cost.astype(np.float32) + config.GEODESIC_COST_NOISE_AMP * noise,
-                0.0, 255.0,
-            )
         labeled, n_components = ndlabel(work_mask)
 
     def _grow(grow_progress):
@@ -1265,18 +1258,10 @@ def assign_regions_geodesic(
                 markers[~sub_mask] = 0
 
                 seed_bias = None
-                size_var = config.GEODESIC_SIZE_VARIATION
-                terrain_gain = config.GEODESIC_TERRAIN_SIZE_GAIN
-                if size_var > 0 or terrain_gain > 0:
+                if size_variation > 0:
                     local_spacing = float(_avg_seed_spacing(local_seeds)) or 1.0
-                    bias = np.zeros(len(local_seeds), np.float32)
-                    if size_var > 0:
-                        bias += size_var * local_spacing * rng.standard_normal(len(local_seeds))
-                    if terrain_gain > 0:
-                        seed_cost = sub_cost[np.clip(sy, 0, sub_mask.shape[0] - 1),
-                                             np.clip(sx, 0, sub_mask.shape[1] - 1)].astype(np.float32)
-                        bias -= terrain_gain * local_spacing * seed_cost / float(config.GEODESIC_COST_SCALE)
-                    seed_bias = bias
+                    seed_bias = (size_variation * local_spacing
+                                 * rng.standard_normal(len(local_seeds))).astype(np.float32)
 
                 labels = _dijkstra_labels(sub_mask, sub_cost, markers, seed_bias)
 
@@ -1400,6 +1385,7 @@ def assign_regions(
         progress_controller: ProgressController, amplitude_factor=0.0,
         jagged_style: str = config.JAGGED_STYLE_DEFAULT,
         rng_seed: int | None = None,
+        domain_warp: float = 0.0,
     ) -> ds.RegionPixelMap:
     """
     Assign each pixel in mask to the nearest seed, respecting boundaries.
@@ -1442,11 +1428,11 @@ def assign_regions(
         # Low-frequency warp of the query coordinates: the Voronoi skeleton
         # itself bends, so cells stretch and vary instead of forming hexagons.
         domain_dx = domain_dy = None
-        if config.DOMAIN_WARP_AMOUNT > 0:
+        if domain_warp > 0:
             domain_rng = np.random.default_rng(rng_seed)
             spacing = float(_avg_seed_spacing(seeds_arr)) or 10.0
             cell = config.DOMAIN_WARP_WAVELENGTH * spacing
-            amp = config.DOMAIN_WARP_AMOUNT * spacing
+            amp = domain_warp * spacing
             domain_dx = amp * _smooth_noise_2d((h, w), cell, domain_rng)
             domain_dy = amp * _smooth_noise_2d((h, w), cell, domain_rng)
 
@@ -1844,6 +1830,7 @@ def create_region_map(
         join_mask: ds.BooleanMaskMap | None = None,
         min_component_seed_px: int = 1,
         terrain_cost: NDArray[np.uint8] | None = None,
+        shape_style: str = config.SHAPE_STYLE_DEFAULT,
     ) -> tuple[ds.RegionPixelMap, list[ds.RegionMetadata], int]:
     """
     Unified region map creator for both provinces and territories.
@@ -1869,6 +1856,10 @@ def create_region_map(
 
     if progress_controller is None:
         progress_controller = NULL_PROGRESS
+
+    shape_preset = config.SHAPE_STYLE_PRESETS.get(
+        shape_style, config.SHAPE_STYLE_PRESETS[config.SHAPE_STYLE_DEFAULT]
+    )
 
     sampling_phase = progress_controller.add_phase(step_weight=36)
     lloyd_phase = progress_controller.add_phase(step_weight=round(118 * (config.LLOYD_ITERATIONS / 4)))
@@ -1935,12 +1926,15 @@ def create_region_map(
                 fill_mask, seeds, start_index, terrain_cost, assign_progress,
                 amplitude_factor=amplitude_factor, jagged_style=jagged_style,
                 rng_seed=seed,
+                domain_warp=shape_preset["domain_warp"],
+                size_variation=shape_preset["size_variation"],
             )
         else:
             pmap = assign_regions(
                 fill_mask, seeds, start_index, assign_progress,
                 amplitude_factor=amplitude_factor, jagged_style=jagged_style,
                 rng_seed=seed,
+                domain_warp=shape_preset["domain_warp"],
             )
 
     with progress_controller.execute_phase(borders_phase) as borders_progress:

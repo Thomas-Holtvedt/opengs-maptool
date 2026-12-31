@@ -61,6 +61,7 @@ Here is a list of all the available optional properties:
 | `naval_terrains` | `object[str, array[3]]` | The colors of naval terrains for the terrain image. |
 | `lake_terrains`  | `object[str, array[3]]` | The colors of lake terrains for the terrain image.  |
 | `jagged_style`   | `string`                | The border style used for generated borders: `single_octave` (classic, default) or `fractal`. |
+| `shape_style`    | `string`                | The shape style of generated regions: `even` (even cell sizes, default) or `varied` (organic warped shapes, uneven sizes, stronger terrain feature lines). |
 | `min_province_px` | `integer`              | Provinces smaller than this many pixels are merged into a neighbour when generating provinces. `0` (default) turns it off. |
 | `geo_bounds`     | `array[4]`              | Where the map lies on Earth, for the GeoJSON exports: `[west, south, east, north]` in degrees (east and north positive). `null` when unknown. |
 | `geo_projection` | `string`                | How the map image is projected: `equirectangular` (latitude/longitude grid, default) or `mercator` (Web Mercator). |

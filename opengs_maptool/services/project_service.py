@@ -171,7 +171,11 @@ class ProjectService:
             style = settings.get("jagged_style")
             if style in config.JAGGED_STYLE_LABELS:
                 project.jagged_style = style
-            
+
+            shape_style = settings.get("shape_style")
+            if shape_style in config.SHAPE_STYLE_LABELS:
+                project.shape_style = shape_style
+
             projection = settings.get("geo_projection")
             if projection in config.GEO_PROJECTION_LABELS:
                 project.geo_projection = projection
@@ -276,6 +280,7 @@ class ProjectService:
 
                     # Other settings
                     "jagged_style": project.jagged_style,
+                    "shape_style": project.shape_style,
                     "geo_bounds": list(project.geo_bounds) if project.geo_bounds else None,
                     "geo_projection": project.geo_projection,
                 }

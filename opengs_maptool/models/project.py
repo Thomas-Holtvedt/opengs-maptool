@@ -60,6 +60,8 @@ class Project:
         self.province_density_strength = config.DENSITY_STRENGTH_DEFAULT
         # "single_octave" (classic, default) or "fractal"
         self.jagged_style = config.JAGGED_STYLE_DEFAULT
+        # "even" (default) or "varied" region shapes (config.SHAPE_STYLE_PRESETS)
+        self.shape_style = config.SHAPE_STYLE_DEFAULT
         # Merge provinces smaller than this many pixels into a neighbour (0 = off)
         self.min_province_px = config.MIN_PROVINCE_PX_DEFAULT
         # Where the map lies on Earth, for the GeoJSON exports:

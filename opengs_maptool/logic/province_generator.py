@@ -63,9 +63,12 @@ def generate_province_map(
             terrain_colors = {
                 **project.land_terrains, **project.naval_terrains, **project.lake_terrains,
             }
+            shape_preset = config.SHAPE_STYLE_PRESETS.get(
+                project.shape_style, config.SHAPE_STYLE_PRESETS[config.SHAPE_STYLE_DEFAULT]
+            )
             terrain_cost = terrain_cost_image(
                 terrain_arr, terrain_colors, config.TERRAIN_GROWTH_COST,
-                config.FEATURE_LINE_COST,
+                shape_preset["feature_line_cost"],
             )
 
         density_strength = project.province_density_strength / 10.0
@@ -255,6 +258,7 @@ def generate_province_map(
                 seed_salt=terr._pmap_index + 1,
                 join_mask=terr_mask,
                 terrain_cost=terrain_cost[y0:y1, x0:x1] if terrain_cost is not None else None,
+                shape_style=project.shape_style,
             )
 
             # Tag each province with its parent territory, and move the centroids

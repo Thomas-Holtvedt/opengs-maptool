@@ -62,6 +62,7 @@ class ProjectAttribute(Enum):
     geo_bounds = auto()
     geo_projection = auto()
     jagged_style = auto()
+    shape_style = auto()
     province_jagged_ocean_amplitude = auto()
     province_exclude_ocean = auto()
 
@@ -353,6 +354,13 @@ class ProjectController(QObject):
         if value != self._context.project.jagged_style:
             self._context.project.jagged_style = value
             self._notify_project_modified(ProjectAttribute.jagged_style)
+
+    def set_shape_style(self, value: str) -> None:
+        if value not in config.SHAPE_STYLE_LABELS:
+            raise ValueError(f"Unknown shape style: {value!r}")
+        if value != self._context.project.shape_style:
+            self._context.project.shape_style = value
+            self._notify_project_modified(ProjectAttribute.shape_style)
 
     def set_geo_bounds(self, bounds: tuple[float, float, float, float] | None) -> None:
         """Set where the map lies on Earth as (west, south, east, north), or None.

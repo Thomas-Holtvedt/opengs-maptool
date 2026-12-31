@@ -124,22 +124,35 @@ GEODESIC_COST_SCALE = 40.0
 # Majority filter passes that round the staircase corners the flood leaves.
 GEODESIC_SMOOTH_PASSES = 2
 
-# --- Shape variety (private experiments) ---
-# 1. Per-seed growth bias: sigma (in average seed spacings) of a standard
-#    normal draw added to the cost a seed must pay before its front starts.
-#    Bigger bias = smaller province, so sizes become log-normal instead of even.
-GEODESIC_SIZE_VARIATION = 0.0
-# Extra size: seeds on expensive terrain (mountains...) get this much *less*
-# bias per cost/GEODESIC_COST_SCALE, so wilderness provinces grow larger.
-GEODESIC_TERRAIN_SIZE_GAIN = 0.0
-# 2. Low-frequency noise added to the growth cost (std, cost units) so fronts
-#    advance unevenly and borders bend even on flat ground.
-GEODESIC_COST_NOISE_AMP = 0.0
-# Wavelength of that noise, in average seed spacings.
-GEODESIC_COST_NOISE_WAVELENGTH = 3.0
-# 3. Voronoi: low-frequency domain warp of seed space (amplitude in average
-#    seed spacings) so cells stretch and bend instead of forming hexagons.
-DOMAIN_WARP_AMOUNT = 0.0
+# Shape style of generated regions.
+#   "even"   - uniform cell sizes and convex cells (the classic engine)
+#   "varied" - organic, unequal shapes: the seed space is warped at a low
+#              frequency (cells stretch and bend), each seed gets a growth bias
+#              so province sizes spread out, and terrain feature lines cost
+#              more so borders still settle on the landscape.
+SHAPE_STYLE_EVEN = "even"
+SHAPE_STYLE_VARIED = "varied"
+SHAPE_STYLE_DEFAULT = SHAPE_STYLE_EVEN
+SHAPE_STYLE_LABELS = {
+    SHAPE_STYLE_EVEN: "Even",
+    SHAPE_STYLE_VARIED: "Varied",
+}
+# domain_warp: amplitude of the seed-space warp, in average seed spacings
+# size_variation: std of the per-seed growth bias, in average seed spacings
+# feature_line_cost: growth cost of a terrain-type boundary pixel (geodesic)
+SHAPE_STYLE_PRESETS = {
+    SHAPE_STYLE_EVEN: {
+        "domain_warp": 0.0,
+        "size_variation": 0.0,
+        "feature_line_cost": FEATURE_LINE_COST,
+    },
+    SHAPE_STYLE_VARIED: {
+        "domain_warp": 0.4,
+        "size_variation": 0.8,
+        "feature_line_cost": 220.0,
+    },
+}
+# Wavelength of the domain warp noise, in average seed spacings.
 DOMAIN_WARP_WAVELENGTH = 3.0
 
 JAGGED_DETAIL = 1.1             # spectral falloff: higher = smoother, softer borders

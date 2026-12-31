@@ -201,6 +201,21 @@ def cmd_region_growth_set(context: ApplicationContext, mode: str) -> CommandResp
     return CommandResponse(f"Region growth mode set to {mode}.", MessageType.NORMAL)
 
 
+@register_command("region.shape.set", args=[
+    CommandArgSpec(
+        "style", arg_type=str,
+        description="Region shape style: 'even' (default) or 'varied'.",
+    ),
+])
+def cmd_region_shape_set(context: ApplicationContext, style: str) -> CommandResponse:
+    """Sets the shape style used when generating territories and provinces."""
+    if style not in config.SHAPE_STYLE_LABELS:
+        accepted = ", ".join(config.SHAPE_STYLE_LABELS)
+        return CommandResponse(f"Unknown shape style '{style}'. Use one of: {accepted}.", MessageType.ERROR)
+    context.project_controller.set_shape_style(style)
+    return CommandResponse(f"Region shape style set to {style}.", MessageType.NORMAL)
+
+
 @register_command("border.style.set", args=[
     CommandArgSpec(
         "style", arg_type=str,
