@@ -6,6 +6,7 @@ import numpy as np
 from opengs_maptool.controllers.progress_controller import NULL_PROGRESS, ProgressController
 from opengs_maptool.models.project import Project
 import opengs_maptool.config as config
+from opengs_maptool.utils import is_between, is_int
 import opengs_maptool.logic.datastructure as ds
 from opengs_maptool.logic.georef import validate_geo_bounds
 from opengs_maptool.logic.utils import restore_province_maps
@@ -81,45 +82,7 @@ class ProjectService:
                 project.cached_masks = self._load_cached_masks_from_zip(zip)
 
                 # Load settings (if exists)
-                if zipfile.Path(zip, "settings.json").exists():
-                    settings = json.loads(zip.read("settings.json"))
-
-                    if settings.get("land_color"):
-                        project.land_color = tuple(settings.get("land_color"))
-
-                    if settings.get("ocean_color"):
-                        project.ocean_color = tuple(settings.get("ocean_color"))
-
-                    if settings.get("lake_color"):
-                        project.lake_color = tuple(settings.get("lake_color"))
-
-                    if settings.get("land_terrains"):
-                        project.land_terrains = {k: tuple(v) for k, v in settings.get("land_terrains").items()}
-
-                    if settings.get("naval_terrains"):
-                        project.naval_terrains = {k: tuple(v) for k, v in settings.get("naval_terrains").items()}
-
-                    if settings.get("lake_terrains"):
-                        project.lake_terrains = {k: tuple(v) for k, v in settings.get("lake_terrains").items()}
-
-                    style = settings.get("jagged_style")
-                    if style in config.JAGGED_STYLE_LABELS:
-                        project.jagged_style = style
-
-                    min_px = settings.get("min_province_px")
-                    if isinstance(min_px, int) and min_px >= 0:
-                        project.min_province_px = min_px
-
-                    projection = settings.get("geo_projection")
-                    if projection in config.GEO_PROJECTION_LABELS:
-                        project.geo_projection = projection
-
-                    bounds = settings.get("geo_bounds")
-                    if (isinstance(bounds, list) and len(bounds) == 4
-                            and all(isinstance(v, (int, float)) for v in bounds)):
-                        bounds = tuple(float(v) for v in bounds)
-                        if validate_geo_bounds(bounds, project.geo_projection) is None:
-                            project.geo_bounds = bounds
+                self._load_settings_from_zip(zip, project)
 
             # Not stored in the file: rebuild the province map and border graph
             # (after the settings, which carry the ocean colour it needs).
@@ -127,6 +90,98 @@ class ProjectService:
                 restore_province_maps(project)
 
             return project
+
+
+    def _load_settings_from_zip(self, zip: zipfile.ZipFile, project: Project) -> None | dict[str, Any]:
+        """
+        Private method for loading settings from a GSMAP or ZIP file.
+
+        @param zip: The GSMAP or ZIP file
+        @param project: The project to load settings into
+        """
+        if zipfile.Path(zip, "settings.json").exists():
+            settings = json.loads(zip.read("settings.json"))
+
+            # Land settings
+            project.land_color = tuple(settings.get("land_color", config.DEFAULT_LAND_COLOR))
+            project.ocean_color = tuple(settings.get("ocean_color", config.DEFAULT_OCEAN_COLOR))
+            project.lake_color = tuple(settings.get("lake_color", config.DEFAULT_LAKE_COLOR))
+
+            # Density settings
+            project.territory_exclude_ocean = bool(settings.get("territory_exclude_ocean", False))
+            project.province_exclude_ocean = bool(settings.get("province_exclude_ocean", False))
+
+            # Terrain settings
+            if settings.get("land_terrains"):
+                project.land_terrains = {k: tuple(v) for k, v in settings.get("land_terrains").items()}
+
+            if settings.get("naval_terrains"):
+                project.naval_terrains = {k: tuple(v) for k, v in settings.get("naval_terrains").items()}
+
+            if settings.get("lake_terrains"):
+                project.lake_terrains = {k: tuple(v) for k, v in settings.get("lake_terrains").items()}
+
+            # Territory settings
+            land_territory_density = settings.get("land_territory_density")
+            if is_int(land_territory_density) and is_between(land_territory_density, config.LAND_TERRITORIES_MIN, config.LAND_TERRITORIES_MAX):
+                project.land_territory_density = land_territory_density
+
+            oceanic_territory_density = settings.get("oceanic_territory_density")
+            if is_int(oceanic_territory_density) and is_between(oceanic_territory_density, config.OCEAN_TERRITORIES_MIN, config.OCEAN_TERRITORIES_MAX):
+                project.oceanic_territory_density = oceanic_territory_density
+
+            territory_density_strength = settings.get("territory_density_strength")
+            if is_int(territory_density_strength) and is_between(territory_density_strength, config.DENSITY_STRENGTH_MIN, config.DENSITY_STRENGTH_MAX):
+                project.territory_density_strength = territory_density_strength
+
+            territory_jagged_land_amplitude = settings.get("territory_jagged_land_amplitude")
+            if is_int(territory_jagged_land_amplitude) and is_between(territory_jagged_land_amplitude, config.JAGGED_BORDER_LAND_AMPLITUDE_MIN, config.JAGGED_BORDER_LAND_AMPLITUDE_MAX):
+                project.territory_jagged_land_amplitude = territory_jagged_land_amplitude
+
+            territory_jagged_ocean_amplitude = settings.get("territory_jagged_ocean_amplitude")
+            if is_int(territory_jagged_ocean_amplitude) and is_between(territory_jagged_ocean_amplitude, config.JAGGED_BORDER_OCEAN_AMPLITUDE_MIN, config.JAGGED_BORDER_OCEAN_AMPLITUDE_MAX):
+                project.territory_jagged_ocean_amplitude = territory_jagged_ocean_amplitude
+
+            # Province settings
+            land_province_density = settings.get("land_province_density")
+            if is_int(land_province_density) and is_between(land_province_density, config.LAND_PROVINCES_MIN, config.LAND_PROVINCES_MAX):
+                project.land_province_density = land_province_density
+
+            oceanic_province_density = settings.get("oceanic_province_density")
+            if is_int(oceanic_province_density) and is_between(oceanic_province_density, config.OCEAN_PROVINCES_MIN, config.OCEAN_PROVINCES_MAX):
+                project.oceanic_province_density = oceanic_province_density
+
+            province_density_strength = settings.get("province_density_strength")
+            if is_int(province_density_strength) and is_between(province_density_strength, config.DENSITY_STRENGTH_MIN, config.DENSITY_STRENGTH_MAX):
+                project.province_density_strength = province_density_strength
+
+            min_province_px = settings.get("min_province_px")
+            if is_int(min_province_px) and is_between(min_province_px, config.MIN_PROVINCE_PX_MIN, config.MIN_PROVINCE_PX_MAX):
+                project.min_province_px = min_province_px
+
+            province_jagged_land_amplitude = settings.get("province_jagged_land_amplitude")
+            if is_int(province_jagged_land_amplitude) and is_between(province_jagged_land_amplitude, config.JAGGED_BORDER_LAND_AMPLITUDE_MIN, config.JAGGED_BORDER_LAND_AMPLITUDE_MAX):
+                project.province_jagged_land_amplitude = province_jagged_land_amplitude
+
+            province_jagged_ocean_amplitude = settings.get("province_jagged_ocean_amplitude")
+            if is_int(province_jagged_ocean_amplitude) and is_between(province_jagged_ocean_amplitude, config.JAGGED_BORDER_OCEAN_AMPLITUDE_MIN, config.JAGGED_BORDER_OCEAN_AMPLITUDE_MAX):
+                project.province_jagged_ocean_amplitude = province_jagged_ocean_amplitude
+
+            # Other settings
+            style = settings.get("jagged_style")
+            if style in config.JAGGED_STYLE_LABELS:
+                project.jagged_style = style
+            
+            projection = settings.get("geo_projection")
+            if projection in config.GEO_PROJECTION_LABELS:
+                project.geo_projection = projection
+            
+            bounds = settings.get("geo_bounds")
+            if (isinstance(bounds, list) and len(bounds) == 4
+                    and all(isinstance(v, (int, float)) for v in bounds)):
+                bounds = tuple(float(v) for v in bounds)
+                if validate_geo_bounds(bounds, project.geo_projection) is None:
+                    project.geo_bounds = bounds
 
 
     def save(self, project: Project, path: str, progress_controller: ProgressController = NULL_PROGRESS) -> None:
@@ -190,14 +245,37 @@ class ProjectService:
 
                 # Save settings
                 settings = {
+                    # Land settings
                     "land_color": project.land_color,
                     "ocean_color": project.ocean_color,
                     "lake_color": project.lake_color,
+
+                    # Density settings
+                    "territory_exclude_ocean": project.territory_exclude_ocean,
+                    "province_exclude_ocean": project.province_exclude_ocean,
+
+                    # Terrain settings
                     "land_terrains": {k: list(v) for k, v in project.land_terrains.items()},
                     "naval_terrains": {k: list(v) for k, v in project.naval_terrains.items()},
                     "lake_terrains": {k: list(v) for k, v in project.lake_terrains.items()},
-                    "jagged_style": project.jagged_style,
+
+                    # Territory settings
+                    "land_territory_density": project.land_territory_density,
+                    "oceanic_territory_density": project.oceanic_territory_density,
+                    "territory_density_strength": project.territory_density_strength,
+                    "territory_jagged_land_amplitude": project.territory_jagged_land_amplitude,
+                    "territory_jagged_ocean_amplitude": project.territory_jagged_ocean_amplitude,
+
+                    # Province settings
+                    "land_province_density": project.land_province_density,
+                    "oceanic_province_density": project.oceanic_province_density,
+                    "province_density_strength": project.province_density_strength,
                     "min_province_px": project.min_province_px,
+                    "province_jagged_land_amplitude": project.province_jagged_land_amplitude,
+                    "province_jagged_ocean_amplitude": project.province_jagged_ocean_amplitude,
+
+                    # Other settings
+                    "jagged_style": project.jagged_style,
                     "geo_bounds": list(project.geo_bounds) if project.geo_bounds else None,
                     "geo_projection": project.geo_projection,
                 }
@@ -218,9 +296,7 @@ class ProjectService:
         except KeyError:
             return None
 
-        return Image.open(
-            BytesIO(image_data)
-        ).copy()
+        return Image.open(BytesIO(image_data)).copy()
 
 
     def _load_data_from_zip(self, zip: zipfile.ZipFile, filename: str) -> list[dict[str, Any]] | None:
