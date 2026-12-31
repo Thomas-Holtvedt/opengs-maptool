@@ -730,7 +730,7 @@ region.growth.set <mode>
 
 - Type: `str`
 - Required positional argument
-- Description: Region growth mode: 'geodesic' (borders follow terrain, default here) or 'voronoi'.
+- Description: Region growth mode: 'geodesic' (follow terrain, default here) or 'voronoi' (classic nearest seed).
 
 ---
 

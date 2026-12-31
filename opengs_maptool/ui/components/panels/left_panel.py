@@ -72,6 +72,7 @@ class LeftPanel(QWidget):
         self._generation_slider_widgets: dict[TabName, QWidget] = {}
         self._border_style_buttons: dict[TabName, dict[str, QRadioButton]] = {}
         self._shape_style_buttons: dict[TabName, dict[str, QRadioButton]] = {}
+        self._growth_buttons: dict[TabName, dict[str, QRadioButton]] = {}
         self._generation_sliders = {}
 
         self._scroll.setWidget(self._content_widget)
@@ -299,6 +300,29 @@ class LeftPanel(QWidget):
             self._generation_slider_widgets[tab_name].layout().addWidget(shape_row)
             self._shape_style_buttons[tab_name] = shape_buttons
 
+            # Growth mode (geodesic / classic voronoi) is shared by both levels.
+            growth_row = QWidget()
+            growth_layout = QVBoxLayout(growth_row)
+            growth_layout.setContentsMargins(0, 0, 0, 0)
+            growth_layout.addWidget(QLabel("Growth Mode:"))
+
+            growth_group = QButtonGroup(growth_row)
+            growth_buttons: dict[str, QRadioButton] = {}
+            for value, label in config.REGION_GROWTH_LABELS.items():
+                button = QRadioButton(label)
+                button.setChecked(value == self._context.project.region_growth)
+                button.toggled.connect(
+                    lambda checked, value=value: (
+                        checked and self._context.project_controller.set_region_growth(value)
+                    )
+                )
+                growth_group.addButton(button)
+                growth_layout.addWidget(button)
+                growth_buttons[value] = button
+
+            self._generation_slider_widgets[tab_name].layout().addWidget(growth_row)
+            self._growth_buttons[tab_name] = growth_buttons
+
     def _update_border_style_buttons(self) -> None:
         """Re-select the project's border style in both tab selectors."""
         style = self._context.project.jagged_style
@@ -317,6 +341,19 @@ class LeftPanel(QWidget):
         style = self._context.project.shape_style
         for shape_buttons in self._shape_style_buttons.values():
             button = shape_buttons.get(style)
+            if button is None or button.isChecked():
+                continue
+            was_blocked = button.blockSignals(True)
+            try:
+                button.setChecked(True)
+            finally:
+                button.blockSignals(was_blocked)
+
+    def _update_growth_buttons(self) -> None:
+        """Re-select the project's region growth mode in both tab selectors."""
+        mode = self._context.project.region_growth
+        for growth_buttons in self._growth_buttons.values():
+            button = growth_buttons.get(mode)
             if button is None or button.isChecked():
                 continue
             was_blocked = button.blockSignals(True)
@@ -765,6 +802,8 @@ class LeftPanel(QWidget):
             self._update_border_style_buttons()
         if attribute == ProjectAttribute.shape_style:
             self._update_shape_style_buttons()
+        if attribute == ProjectAttribute.region_growth:
+            self._update_growth_buttons()
 
         color_button = self._land_color_buttons.get(attribute)
         if color_button is not None:
@@ -827,6 +866,7 @@ class LeftPanel(QWidget):
             ProjectAttribute.territory_jagged_ocean_amplitude,
             ProjectAttribute.jagged_style,
             ProjectAttribute.shape_style,
+            ProjectAttribute.region_growth,
             # Generate Territories button are already updated on slot changes
         }:
             self._refresh_tab_view(TabName.TERRITORY, update_images=False)
@@ -844,6 +884,7 @@ class LeftPanel(QWidget):
             ProjectAttribute.province_jagged_ocean_amplitude,
             ProjectAttribute.jagged_style,
             ProjectAttribute.shape_style,
+            ProjectAttribute.region_growth,
             ProjectAttribute.min_province_px,
         }:
             self._refresh_tab_view(TabName.PROVINCE, update_images=False)

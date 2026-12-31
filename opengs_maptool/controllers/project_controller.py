@@ -63,6 +63,7 @@ class ProjectAttribute(Enum):
     geo_projection = auto()
     jagged_style = auto()
     shape_style = auto()
+    region_growth = auto()
     province_jagged_ocean_amplitude = auto()
     province_exclude_ocean = auto()
 
@@ -361,6 +362,13 @@ class ProjectController(QObject):
         if value != self._context.project.shape_style:
             self._context.project.shape_style = value
             self._notify_project_modified(ProjectAttribute.shape_style)
+
+    def set_region_growth(self, value: str) -> None:
+        if value not in config.REGION_GROWTH_LABELS:
+            raise ValueError(f"Unknown region growth mode: {value!r}")
+        if value != self._context.project.region_growth:
+            self._context.project.region_growth = value
+            self._notify_project_modified(ProjectAttribute.region_growth)
 
     def set_geo_bounds(self, bounds: tuple[float, float, float, float] | None) -> None:
         """Set where the map lies on Earth as (west, south, east, north), or None.

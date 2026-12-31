@@ -176,6 +176,10 @@ class ProjectService:
             if shape_style in config.SHAPE_STYLE_LABELS:
                 project.shape_style = shape_style
 
+            growth = settings.get("region_growth")
+            if growth in config.REGION_GROWTH_LABELS:
+                project.region_growth = growth
+
             projection = settings.get("geo_projection")
             if projection in config.GEO_PROJECTION_LABELS:
                 project.geo_projection = projection
@@ -281,6 +285,7 @@ class ProjectService:
                     # Other settings
                     "jagged_style": project.jagged_style,
                     "shape_style": project.shape_style,
+                    "region_growth": project.region_growth,
                     "geo_bounds": list(project.geo_bounds) if project.geo_bounds else None,
                     "geo_projection": project.geo_projection,
                 }

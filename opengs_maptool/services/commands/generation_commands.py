@@ -190,14 +190,15 @@ def cmd_province_min_size_set(context: ApplicationContext, value: int) -> Comman
 @register_command("region.growth.set", args=[
     CommandArgSpec(
         "mode", arg_type=str,
-        description="Region growth mode: 'geodesic' (borders follow terrain, default here) or 'voronoi'.",
+        description="Region growth mode: 'geodesic' (follow terrain, default here) or 'voronoi' (classic nearest seed).",
     ),
 ])
 def cmd_region_growth_set(context: ApplicationContext, mode: str) -> CommandResponse:
     """Sets how regions grow: geodesic follows the terrain, voronoi takes nearest seed."""
-    if mode not in ("geodesic", "voronoi"):
-        return CommandResponse(f"Unknown growth mode '{mode}'. Use 'geodesic' or 'voronoi'.", MessageType.ERROR)
-    config.REGION_GROWTH = mode
+    if mode not in config.REGION_GROWTH_LABELS:
+        accepted = ", ".join(config.REGION_GROWTH_LABELS)
+        return CommandResponse(f"Unknown growth mode '{mode}'. Use one of: {accepted}.", MessageType.ERROR)
+    context.project_controller.set_region_growth(mode)
     return CommandResponse(f"Region growth mode set to {mode}.", MessageType.NORMAL)
 
 

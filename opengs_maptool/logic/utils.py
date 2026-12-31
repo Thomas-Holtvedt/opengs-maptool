@@ -1831,6 +1831,7 @@ def create_region_map(
         min_component_seed_px: int = 1,
         terrain_cost: NDArray[np.uint8] | None = None,
         shape_style: str = config.SHAPE_STYLE_DEFAULT,
+        region_growth: str = config.REGION_GROWTH_DEFAULT,
     ) -> tuple[ds.RegionPixelMap, list[ds.RegionMetadata], int]:
     """
     Unified region map creator for both provinces and territories.
@@ -1921,7 +1922,7 @@ def create_region_map(
         )
 
     with progress_controller.execute_phase(assign_phase) as assign_progress:
-        if config.REGION_GROWTH == "geodesic" and terrain_cost is not None:
+        if region_growth == config.REGION_GROWTH_GEODESIC and terrain_cost is not None:
             pmap = assign_regions_geodesic(
                 fill_mask, seeds, start_index, terrain_cost, assign_progress,
                 amplitude_factor=amplitude_factor, jagged_style=jagged_style,

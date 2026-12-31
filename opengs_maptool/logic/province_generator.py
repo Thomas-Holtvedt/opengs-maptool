@@ -59,7 +59,7 @@ def generate_province_map(
             np.array(project.terrain_image) if project.terrain_image is not None else None
         )
         terrain_cost = None
-        if config.REGION_GROWTH == "geodesic" and terrain_arr is not None:
+        if project.region_growth == config.REGION_GROWTH_GEODESIC and terrain_arr is not None:
             terrain_colors = {
                 **project.land_terrains, **project.naval_terrains, **project.lake_terrains,
             }
@@ -259,6 +259,7 @@ def generate_province_map(
                 join_mask=terr_mask,
                 terrain_cost=terrain_cost[y0:y1, x0:x1] if terrain_cost is not None else None,
                 shape_style=project.shape_style,
+                region_growth=project.region_growth,
             )
 
             # Tag each province with its parent territory, and move the centroids

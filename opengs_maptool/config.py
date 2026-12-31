@@ -91,10 +91,18 @@ JAGGED_STYLE_LABELS = {
 # Classic style: noise cell size as a fraction of the average seed spacing.
 JAGGED_SINGLE_OCTAVE_CELL_DIVISOR = 4.0
 
-# Region growth mode (private build: geodesic on):
-#   "voronoi"  - nearest seed (fast, borders need the fractal warp)
-#   "geodesic" - cost field growth; province borders follow the terrain
-REGION_GROWTH = "geodesic"
+# Region growth mode:
+#   "voronoi"  - classic nearest-seed growth (borders get their look from the
+#                border style)
+#   "geodesic" - cost-field growth: province borders follow the terrain
+#                (Dijkstra over the terrain cost image, see TERRAIN_GROWTH_COST)
+REGION_GROWTH_GEODESIC = "geodesic"
+REGION_GROWTH_VORONOI = "voronoi"
+REGION_GROWTH_DEFAULT = REGION_GROWTH_GEODESIC
+REGION_GROWTH_LABELS = {
+    REGION_GROWTH_GEODESIC: "Geodesic (follow terrain)",
+    REGION_GROWTH_VORONOI: "Classic (nearest seed)",
+}
 
 # Cost of growing a province into a pixel of each terrain type (geodesic mode).
 # Higher = the border avoids that terrain. Missing types cost 0.
