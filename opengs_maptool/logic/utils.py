@@ -58,6 +58,43 @@ def _derive_seed(salt: int = 0) -> int | None:
     return (int(config.PROJECT_SEED) * 1_000_003 + int(salt) * 7919) % (2**32 - 1)
 
 
+def _smooth_noise_2d(
+        shape: tuple[int, int], wavelength_px: float, rng,
+        octaves: int = 2, persistence: float = 0.5,
+    ) -> NDArray[np.float32]:
+    """Band-limited fractal noise over shape, roughly unit standard deviation.
+
+    A coarse random grid at spacing wavelength_px is upsampled bilinearly and
+    summed with a finer octave, so values change slowly over a few cells.
+    """
+    from scipy.ndimage import zoom
+
+    h, w = shape
+    out = np.zeros((h, w), np.float32)
+    total = 0.0
+    amp = 1.0
+    cell = max(2.0, float(wavelength_px))
+    for octave in range(max(1, octaves)):
+        c = max(2.0, cell / (2 ** octave))
+        gh = max(2, int(round(h / c)) + 2)
+        gw = max(2, int(round(w / c)) + 2)
+        grid = rng.standard_normal((gh, gw)).astype(np.float32)
+        field = zoom(grid, (h / (gh - 1), w / (gw - 1)), order=1)
+        field = field[:h, :w]
+        if field.shape != (h, w):
+            padded = np.zeros((h, w), np.float32)
+            padded[:field.shape[0], :field.shape[1]] = field
+            field = padded
+        out += amp * field
+        total += amp
+        amp *= persistence
+    out /= total
+    std = float(out.std())
+    if std > 0:
+        out /= std
+    return out.astype(np.float32)
+
+
 def random_seeds(
         mask: ds.BooleanMaskMap, num_points: int, rng_seed: int | None = None,
         density=None, density_strength: float = 1.0,
@@ -978,6 +1015,7 @@ _DIJKSTRA_NEIGHBOURS = (
 def _dijkstra_labels(
         sub_mask: NDArray[np.bool_], sub_cost: NDArray[Any],
         markers: NDArray[np.int32],
+        seed_bias: NDArray[Any] | None = None,
     ) -> NDArray[np.int32]:
     """Multi-source Dijkstra growth over a cost field, 8-connected.
 
@@ -1052,19 +1090,60 @@ def _dijkstra_labels(
         flat[seed_pixels] = markers_flat[seed_pixels].astype(np.int32)
         return flat.reshape(h, w)
 
+    seed_nodes = node_of_pixel[seed_pixels]
+    seed_labels = markers_flat[seed_pixels].astype(np.int32)
+    seed_label = np.zeros(n, np.int32)
+    seed_label[seed_nodes] = seed_labels
+
+    if seed_bias is not None:
+        b = np.asarray(seed_bias, dtype=np.float64)[seed_labels.astype(np.intp) - 1]
+        b = b - b.min()
+        if b.max() > 0:
+            # Per-seed head start: a super source reaches seed i at cost b_i, so
+            # the frontier between two seeds moves by (b_j - b_i) / 2 and one
+            # seed's cell grows while the other's shrinks. Nearest seed = root
+            # of the predecessor chain from the super source.
+            super_node = n
+            rows_all = np.concatenate([np.concatenate(rows), np.full(len(seed_nodes), super_node)])
+            cols_all = np.concatenate([np.concatenate(cols), seed_nodes])
+            weights_all = np.concatenate([np.concatenate(weights), b])
+            graph = csr_matrix((weights_all, (rows_all, cols_all)), shape=(n + 1, n + 1))
+            dist, pred = dijkstra(
+                graph, directed=True, indices=super_node, return_predecessors=True,
+            )
+            root = np.full(n + 1, -1, np.int64)
+            root[seed_nodes] = np.arange(len(seed_nodes))
+            pending = np.flatnonzero(root[:n] < 0)
+            pred_work = pred.astype(np.int64).copy()
+            while pending.size:
+                p = pred_work[pending]
+                ok = p >= 0
+                pending, p = pending[ok], p[ok]
+                if pending.size == 0:
+                    break
+                done = root[p] >= 0
+                root[pending[done]] = root[p[done]]
+                pending = pending[~done]
+                pred_work[pending] = pred_work[p[~done]]
+            nearest_root = root[:n]
+            node_label = np.where(
+                nearest_root >= 0,
+                seed_labels[np.clip(nearest_root, 0, len(seed_labels) - 1)],
+                0,
+            )
+            flat = np.zeros(mask_flat.size, np.int32)
+            flat[pixel_nodes] = node_label
+            return flat.reshape(h, w)
+
     graph = csr_matrix(
         (np.concatenate(weights), (np.concatenate(rows), np.concatenate(cols))),
         shape=(n, n),
     )
-
-    seed_nodes = node_of_pixel[seed_pixels]
     _, _, nearest = dijkstra(
         graph, directed=True, indices=seed_nodes, min_only=True, return_predecessors=True,
     )
 
     # nearest[i] is the node of the closest seed, -9999 where none can reach.
-    seed_label = np.zeros(n, np.int32)
-    seed_label[seed_nodes] = markers_flat[seed_pixels].astype(np.int32)
     node_label = np.where(nearest >= 0, seed_label[np.maximum(nearest, 0)], 0)
 
     flat = np.zeros(mask_flat.size, np.int32)
@@ -1079,6 +1158,7 @@ def assign_regions_geodesic(
         progress_controller: ProgressController,
         amplitude_factor: float = 0.0,
         jagged_style: str = config.JAGGED_STYLE_DEFAULT,
+        rng_seed: int | None = None,
     ) -> ds.RegionPixelMap:
     """Grow regions over a cost field instead of assigning the nearest seed.
 
@@ -1100,51 +1180,140 @@ def assign_regions_geodesic(
     grow_phase = progress_controller.add_phase(step_weight=60)
     fill_phase = progress_controller.add_phase(step_weight=50)
 
+    rng = np.random.default_rng(rng_seed)
+
     with progress_controller.execute_phase(label_phase):
-        labeled, n_components = ndlabel(mask)
-        seeds_arr: ds.JitterSeedsArray = np.array(seeds, dtype=np.float32)
+        work_mask = mask
+        work_cost = cost
+        orig_seeds = np.array(seeds, dtype=np.float32)
+        work_seeds = orig_seeds
+        warp_dx = warp_dy = None
+        if config.DOMAIN_WARP_AMOUNT > 0:
+            spacing = float(_avg_seed_spacing(orig_seeds)) or 10.0
+            cell = config.DOMAIN_WARP_WAVELENGTH * spacing
+            amp = config.DOMAIN_WARP_AMOUNT * spacing
+            warp_dx = amp * _smooth_noise_2d(mask.shape, cell, rng)
+            warp_dy = amp * _smooth_noise_2d(mask.shape, cell, rng)
+            yy, xx = np.indices(mask.shape)
+            # Forward map is W(x) = x + disp(x). The warped grid at u shows the
+            # original pixel x with W(x) = u, so find x by fixed-point iteration
+            # x <- u - disp(x) (two rounds are plenty for a smooth field).
+            src_y = yy.astype(np.float32)
+            src_x = xx.astype(np.float32)
+            for _ in range(2):
+                si_y = np.clip(np.rint(src_y).astype(np.intp), 0, h - 1)
+                si_x = np.clip(np.rint(src_x).astype(np.intp), 0, w - 1)
+                src_y = yy - warp_dy[si_y, si_x]
+                src_x = xx - warp_dx[si_y, si_x]
+            src_yi = np.clip(np.rint(src_y).astype(np.intp), 0, h - 1)
+            src_xi = np.clip(np.rint(src_x).astype(np.intp), 0, w - 1)
+            work_mask = np.ascontiguousarray(mask[src_yi, src_xi])
+            work_cost = np.ascontiguousarray(cost[src_yi, src_xi])
+            sy0 = np.clip(orig_seeds[:, 1].astype(np.intp), 0, h - 1)
+            sx0 = np.clip(orig_seeds[:, 0].astype(np.intp), 0, w - 1)
+            wy = np.clip(orig_seeds[:, 1] + warp_dy[sy0, sx0], 0, h - 1)
+            wx = np.clip(orig_seeds[:, 0] + warp_dx[sy0, sx0], 0, w - 1)
+            work_seeds = np.stack([wx, wy], axis=1).astype(np.float32)
+            # A seed pushed into the sea by the warp snaps back to the nearest
+            # land pixel instead of being dropped.
+            syi = np.clip(np.rint(work_seeds[:, 1]).astype(np.intp), 0, h - 1)
+            sxi = np.clip(np.rint(work_seeds[:, 0]).astype(np.intp), 0, w - 1)
+            outside = ~work_mask[syi, sxi]
+            if outside.any() and work_mask.any():
+                _, (ny_s, nx_s) = distance_transform_edt(~work_mask, return_indices=True)
+                work_seeds[outside, 1] = ny_s[syi[outside], sxi[outside]]
+                work_seeds[outside, 0] = nx_s[syi[outside], sxi[outside]]
+        if config.GEODESIC_COST_NOISE_AMP > 0:
+            spacing = float(_avg_seed_spacing(orig_seeds)) or 10.0
+            noise = _smooth_noise_2d(
+                mask.shape,
+                config.GEODESIC_COST_NOISE_WAVELENGTH * spacing,
+                rng,
+            )
+            work_cost = np.clip(
+                work_cost.astype(np.float32) + config.GEODESIC_COST_NOISE_AMP * noise,
+                0.0, 255.0,
+            )
+        labeled, n_components = ndlabel(work_mask)
+
+    def _grow(grow_progress):
+        out_map = np.full((h, w), -1, np.int32)
+        comp_iter = range(1, n_components + 1)
+        if True:
+            for comp_id in grow_progress.track_iteration(comp_iter):
+                comp_mask = labeled == comp_id
+                ys, xs = np.nonzero(comp_mask)
+                if ys.size == 0:
+                    continue
+                y0, y1 = int(ys.min()), int(ys.max()) + 1
+                x0, x1 = int(xs.min()), int(xs.max()) + 1
+                sub_mask = comp_mask[y0:y1, x0:x1]
+                sub_cost = work_cost[y0:y1, x0:x1]
+
+                inside = ((work_seeds[:, 0] >= x0) & (work_seeds[:, 0] < x1)
+                          & (work_seeds[:, 1] >= y0) & (work_seeds[:, 1] < y1))
+                if not inside.any():
+                    continue
+                local_seeds = work_seeds[inside]
+                global_indices = np.flatnonzero(inside).astype(np.int32)
+
+                markers = np.zeros(sub_mask.shape, np.int32)
+                sx = np.clip((local_seeds[:, 0] - x0).astype(int), 0, sub_mask.shape[1] - 1)
+                sy = np.clip((local_seeds[:, 1] - y0).astype(int), 0, sub_mask.shape[0] - 1)
+                markers[sy, sx] = np.arange(1, len(local_seeds) + 1, dtype=np.int32)
+                # Seeds that landed on a non-mask pixel cannot grow; drop them.
+                markers[~sub_mask] = 0
+
+                seed_bias = None
+                size_var = config.GEODESIC_SIZE_VARIATION
+                terrain_gain = config.GEODESIC_TERRAIN_SIZE_GAIN
+                if size_var > 0 or terrain_gain > 0:
+                    local_spacing = float(_avg_seed_spacing(local_seeds)) or 1.0
+                    bias = np.zeros(len(local_seeds), np.float32)
+                    if size_var > 0:
+                        bias += size_var * local_spacing * rng.standard_normal(len(local_seeds))
+                    if terrain_gain > 0:
+                        seed_cost = sub_cost[np.clip(sy, 0, sub_mask.shape[0] - 1),
+                                             np.clip(sx, 0, sub_mask.shape[1] - 1)].astype(np.float32)
+                        bias -= terrain_gain * local_spacing * seed_cost / float(config.GEODESIC_COST_SCALE)
+                    seed_bias = bias
+
+                labels = _dijkstra_labels(sub_mask, sub_cost, markers, seed_bias)
+
+                grown = (labels > 0) & sub_mask
+                if grown.any():
+                    values = global_indices[labels[grown] - 1] + start_index
+                    window = out_map[y0:y1, x0:x1]
+                    window[grown] = values
+        return out_map
 
     with progress_controller.execute_phase(grow_phase) as grow_progress:
-        for comp_id in grow_progress.track_iteration(range(1, n_components + 1)):
-            comp_mask = labeled == comp_id
-            ys, xs = np.nonzero(comp_mask)
-            if ys.size == 0:
-                continue
-            y0, y1 = int(ys.min()), int(ys.max()) + 1
-            x0, x1 = int(xs.min()), int(xs.max()) + 1
-            sub_mask = comp_mask[y0:y1, x0:x1]
-            sub_cost = cost[y0:y1, x0:x1]
+        work_pmap = _grow(grow_progress)
 
-            inside = ((seeds_arr[:, 0] >= x0) & (seeds_arr[:, 0] < x1)
-                      & (seeds_arr[:, 1] >= y0) & (seeds_arr[:, 1] < y1))
-            if not inside.any():
-                continue
-            local_seeds = seeds_arr[inside]
-            global_indices = np.flatnonzero(inside).astype(np.int32)
-
-            markers = np.zeros(sub_mask.shape, np.int32)
-            sx = np.clip((local_seeds[:, 0] - x0).astype(int), 0, sub_mask.shape[1] - 1)
-            sy = np.clip((local_seeds[:, 1] - y0).astype(int), 0, sub_mask.shape[0] - 1)
-            markers[sy, sx] = np.arange(1, len(local_seeds) + 1, dtype=np.int32)
-            # Seeds that landed on a non-mask pixel cannot grow; drop them.
-            markers[~sub_mask] = 0
-
-            labels = _dijkstra_labels(sub_mask, sub_cost, markers)
-
-            grown = (labels > 0) & sub_mask
-            if grown.any():
-                values = global_indices[labels[grown] - 1] + start_index
-                window = pmap[y0:y1, x0:x1]
-                window[grown] = values
-
-    # Seeds that could not reach their own pixels (a seed on an isolated pixel
-    # of the window, for example) leave a hole; fill it from the nearest grown
-    # pixel so no pixel is lost.
     with progress_controller.execute_phase(fill_phase):
-        unassigned = mask & (pmap < 0)
-        if unassigned.any() and (pmap >= 0).any():
+        # Seeds that could not reach their own pixels (a seed on an isolated
+        # pixel of the window, for example) leave a hole; fill it from the
+        # nearest grown pixel so no pixel is lost.
+        unassigned = work_mask & (work_pmap < 0)
+        if unassigned.any() and (work_pmap >= 0).any():
+            _, (ny, nx) = distance_transform_edt(work_pmap < 0, return_indices=True)
+            work_pmap[unassigned] = work_pmap[ny[unassigned], nx[unassigned]]
+
+    if warp_dx is not None:
+        # Sample the warped result back at the original coordinates.
+        yy, xx = np.indices(mask.shape)
+        dst_y = np.clip(np.rint(yy + warp_dy).astype(np.intp), 0, h - 1)
+        dst_x = np.clip(np.rint(xx + warp_dx).astype(np.intp), 0, w - 1)
+        sampled = work_pmap[dst_y, dst_x]
+        pmap = np.full((h, w), -1, np.int32)
+        keep = mask & (sampled >= 0)
+        pmap[keep] = sampled[keep]
+        missing = mask & (pmap < 0)
+        if missing.any() and (pmap >= 0).any():
             _, (ny, nx) = distance_transform_edt(pmap < 0, return_indices=True)
-            pmap[unassigned] = pmap[ny[unassigned], nx[unassigned]]
+            pmap[missing] = pmap[ny[missing], nx[missing]]
+    else:
+        pmap = work_pmap
 
     if config.GEODESIC_SMOOTH_PASSES > 0:
         pmap = _majority_smooth_labels(pmap, mask, config.GEODESIC_SMOOTH_PASSES)
@@ -1230,6 +1399,7 @@ def assign_regions(
         mask: ds.BooleanMaskMap, seeds: list[ds.IntCoordinate], start_index: int,
         progress_controller: ProgressController, amplitude_factor=0.0,
         jagged_style: str = config.JAGGED_STYLE_DEFAULT,
+        rng_seed: int | None = None,
     ) -> ds.RegionPixelMap:
     """
     Assign each pixel in mask to the nearest seed, respecting boundaries.
@@ -1269,6 +1439,17 @@ def assign_regions(
 
         seeds_arr: ds.JitterSeedsArray = np.array(seeds, dtype=np.float32)
 
+        # Low-frequency warp of the query coordinates: the Voronoi skeleton
+        # itself bends, so cells stretch and vary instead of forming hexagons.
+        domain_dx = domain_dy = None
+        if config.DOMAIN_WARP_AMOUNT > 0:
+            domain_rng = np.random.default_rng(rng_seed)
+            spacing = float(_avg_seed_spacing(seeds_arr)) or 10.0
+            cell = config.DOMAIN_WARP_WAVELENGTH * spacing
+            amp = config.DOMAIN_WARP_AMOUNT * spacing
+            domain_dx = amp * _smooth_noise_2d((h, w), cell, domain_rng)
+            domain_dy = amp * _smooth_noise_2d((h, w), cell, domain_rng)
+
         warp = None
         jitter_x = jitter_y = None
         origin_yx = (0, 0)
@@ -1302,6 +1483,11 @@ def assign_regions(
                 query_xy = warp.warp(coords_xy, coords_yx, origin_yx)
             elif jitter_x is not None:
                 query_xy = _jitter_coords(coords_xy, coords_yx, jitter_x, jitter_y)
+            if domain_dx is not None:
+                query_xy = query_xy + np.column_stack([
+                    domain_dx[coords_yx[:, 0], coords_yx[:, 1]],
+                    domain_dy[coords_yx[:, 0], coords_yx[:, 1]],
+                ])
             tree = cKDTree(seeds_arr)
             _, labels = tree.query(query_xy, k=1)
             pmap[coords_yx[:, 0], coords_yx[:, 1]] = labels + start_index
@@ -1328,6 +1514,11 @@ def assign_regions(
                     query_xy = warp.warp(coords_xy, coords_yx, origin_yx)
                 elif jitter_x is not None:
                     query_xy = _jitter_coords(coords_xy, coords_yx, jitter_x, jitter_y)
+                if domain_dx is not None:
+                    query_xy = query_xy + np.column_stack([
+                        domain_dx[coords_yx[:, 0], coords_yx[:, 1]],
+                        domain_dy[coords_yx[:, 0], coords_yx[:, 1]],
+                    ])
 
                 local_seeds = seeds_arr[seed_indices]
                 tree = cKDTree(local_seeds)
@@ -1551,9 +1742,13 @@ def combine_maps(
             out[sea_mask] = sea_color
 
         if metadata:
-            color_lut = np.zeros((len(metadata), 3), np.uint8)
-
-            for index, d in enumerate(metadata):
+            # A seed can end up with no pixels at all (a warp can squeeze a
+            # cell to nothing), so metadata is not a compact 0..n-1 list; index
+            # the colour table by the region's own pmap index.
+            indices = [getattr(d, "_pmap_index", i) for i, d in enumerate(metadata)]
+            needed = int(max(int(combined.max()) + 1, max(indices) + 1))
+            color_lut = np.zeros((needed, 3), np.uint8)
+            for index, d in zip(indices, metadata):
                 color_lut[index] = (d.R, d.G, d.B)
 
             valid = combined >= 0
@@ -1739,11 +1934,13 @@ def create_region_map(
             pmap = assign_regions_geodesic(
                 fill_mask, seeds, start_index, terrain_cost, assign_progress,
                 amplitude_factor=amplitude_factor, jagged_style=jagged_style,
+                rng_seed=seed,
             )
         else:
             pmap = assign_regions(
                 fill_mask, seeds, start_index, assign_progress,
                 amplitude_factor=amplitude_factor, jagged_style=jagged_style,
+                rng_seed=seed,
             )
 
     with progress_controller.execute_phase(borders_phase) as borders_progress:

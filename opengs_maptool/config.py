@@ -124,6 +124,24 @@ GEODESIC_COST_SCALE = 40.0
 # Majority filter passes that round the staircase corners the flood leaves.
 GEODESIC_SMOOTH_PASSES = 2
 
+# --- Shape variety (private experiments) ---
+# 1. Per-seed growth bias: sigma (in average seed spacings) of a standard
+#    normal draw added to the cost a seed must pay before its front starts.
+#    Bigger bias = smaller province, so sizes become log-normal instead of even.
+GEODESIC_SIZE_VARIATION = 0.0
+# Extra size: seeds on expensive terrain (mountains...) get this much *less*
+# bias per cost/GEODESIC_COST_SCALE, so wilderness provinces grow larger.
+GEODESIC_TERRAIN_SIZE_GAIN = 0.0
+# 2. Low-frequency noise added to the growth cost (std, cost units) so fronts
+#    advance unevenly and borders bend even on flat ground.
+GEODESIC_COST_NOISE_AMP = 0.0
+# Wavelength of that noise, in average seed spacings.
+GEODESIC_COST_NOISE_WAVELENGTH = 3.0
+# 3. Voronoi: low-frequency domain warp of seed space (amplitude in average
+#    seed spacings) so cells stretch and bend instead of forming hexagons.
+DOMAIN_WARP_AMOUNT = 0.0
+DOMAIN_WARP_WAVELENGTH = 3.0
+
 JAGGED_DETAIL = 1.1             # spectral falloff: higher = smoother, softer borders
 JAGGED_VARIATION = 0.6          # 0 = every border wobbles alike, 1 = strong variety
 JAGGED_MIN_WAVELENGTH = 2.0     # px, finest feature the field may produce
