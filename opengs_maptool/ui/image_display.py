@@ -2,7 +2,7 @@ from math import floor
 from typing import Callable
 from PIL import Image
 from PyQt6.QtCore import QPoint, Qt, pyqtSignal
-from PyQt6.QtGui import QImage, QPixmap, QPainter
+from PyQt6.QtGui import QImage, QMouseEvent, QPixmap, QPainter, QWheelEvent
 from PyQt6.QtWidgets import (
     QGraphicsView,
     QGraphicsScene,
@@ -124,7 +124,7 @@ class ImageDisplay(QGraphicsView):
             return None
         return self._image.getpixel((x, y))[:3]
 
-    def mousePressEvent(self, event):
+    def mousePressEvent(self, event: QMouseEvent):
         if self._on_color_picked is not None and event.button() == Qt.MouseButton.LeftButton:
             color = self._color_at(event.position().toPoint())
             if color is not None:
@@ -134,7 +134,7 @@ class ImageDisplay(QGraphicsView):
 
         super().mousePressEvent(event)
 
-    def wheelEvent(self, event):
+    def wheelEvent(self, event: QWheelEvent):
         """Zoom in and out using the scroll wheel"""
 
         if self._image is None:
@@ -144,9 +144,9 @@ class ImageDisplay(QGraphicsView):
         delta = event.angleDelta().y()
         
         if delta > 0:
-            self._apply_zoom(1.15)
+            self.zoom_in()
         elif delta < 0:
-            self._apply_zoom(1 / 1.15)
+            self.zoom_out()
 
         event.accept()
 
@@ -182,7 +182,7 @@ class ImageDisplay(QGraphicsView):
         """Reset the zoom to the default level (fit to view)"""
         self._fit_image()
 
-    def mouseDoubleClickEvent(self, event):
+    def mouseDoubleClickEvent(self, event: QMouseEvent):
         """Reset zoom on double click"""
         if self._on_color_picked is not None:
             # Two quick picks, not a request to reset the zoom.
