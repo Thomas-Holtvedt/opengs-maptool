@@ -119,6 +119,10 @@ class MainWindow(QMainWindow):
         self._update_left_panel(self._tabs.currentIndex())
 
 
+    def get_current_image_display(self) -> ImageDisplay:
+        return self.get_image_display(self._tab_names_by_index[self._tabs.currentIndex()])
+
+
     def get_image_display(self, tab_name: TabName) -> ImageDisplay:
         return self._tabs.widget(self._tab_names_by_index.index(tab_name)).get_image_display()
 
