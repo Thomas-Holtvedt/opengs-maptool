@@ -90,6 +90,8 @@ def generate_territory_map(
             seed_salt=1,
             join_mask=masks.land_mask,
             min_component_seed_px=land_island_min_px,
+            shape_style=project.shape_style,
+            region_growth=project.region_growth,
         )
 
     with progress_controller.execute_phase(phase4) as sub_progress4:
@@ -108,6 +110,8 @@ def generate_territory_map(
                 seed_salt=2,
                 join_mask=masks.sea_mask,
                 min_component_seed_px=sea_island_min_px,
+                shape_style=project.shape_style,
+                region_growth=project.region_growth,
             )
         else:
             # Consume sub_progress4 (which surprisingly isn't nededed) to keep the progress bar moving

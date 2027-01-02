@@ -712,6 +712,48 @@ province.oceanic_density.set <value>
 
 ---
 
+## Region
+
+### `region.growth.set`
+
+Sets how regions grow: geodesic follows the terrain, voronoi takes nearest seed.
+
+**Usage**
+
+```text
+region.growth.set <mode>
+```
+
+**Arguments**
+
+#### `<mode>`
+
+- Type: `str`
+- Required positional argument
+- Description: Region growth mode: 'voronoi' (classic nearest seed, default) or 'geodesic' (follow terrain).
+
+---
+
+### `region.shape.set`
+
+Sets the shape style used when generating territories and provinces.
+
+**Usage**
+
+```text
+region.shape.set <style>
+```
+
+**Arguments**
+
+#### `<style>`
+
+- Type: `str`
+- Required positional argument
+- Description: Region shape style: 'even' (default) or 'varied'.
+
+---
+
 ## Terrain
 
 ### `terrain.image.import`

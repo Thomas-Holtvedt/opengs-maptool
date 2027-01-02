@@ -187,6 +187,36 @@ def cmd_province_min_size_set(context: ApplicationContext, value: int) -> Comman
     return CommandResponse(f"Minimum province size set to {value} px.", MessageType.NORMAL)
 
 
+@register_command("region.growth.set", args=[
+    CommandArgSpec(
+        "mode", arg_type=str,
+        description="Region growth mode: 'voronoi' (classic nearest seed, default) or 'geodesic' (follow terrain).",
+    ),
+])
+def cmd_region_growth_set(context: ApplicationContext, mode: str) -> CommandResponse:
+    """Sets how regions grow: geodesic follows the terrain, voronoi takes nearest seed."""
+    if mode not in config.REGION_GROWTH_LABELS:
+        accepted = ", ".join(config.REGION_GROWTH_LABELS)
+        return CommandResponse(f"Unknown growth mode '{mode}'. Use one of: {accepted}.", MessageType.ERROR)
+    context.project_controller.set_region_growth(mode)
+    return CommandResponse(f"Region growth mode set to {mode}.", MessageType.NORMAL)
+
+
+@register_command("region.shape.set", args=[
+    CommandArgSpec(
+        "style", arg_type=str,
+        description="Region shape style: 'even' (default) or 'varied'.",
+    ),
+])
+def cmd_region_shape_set(context: ApplicationContext, style: str) -> CommandResponse:
+    """Sets the shape style used when generating territories and provinces."""
+    if style not in config.SHAPE_STYLE_LABELS:
+        accepted = ", ".join(config.SHAPE_STYLE_LABELS)
+        return CommandResponse(f"Unknown shape style '{style}'. Use one of: {accepted}.", MessageType.ERROR)
+    context.project_controller.set_shape_style(style)
+    return CommandResponse(f"Region shape style set to {style}.", MessageType.NORMAL)
+
+
 @register_command("border.style.set", args=[
     CommandArgSpec(
         "style", arg_type=str,

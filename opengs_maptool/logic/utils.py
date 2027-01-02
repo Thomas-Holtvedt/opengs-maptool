@@ -58,6 +58,43 @@ def _derive_seed(salt: int = 0) -> int | None:
     return (int(config.PROJECT_SEED) * 1_000_003 + int(salt) * 7919) % (2**32 - 1)
 
 
+def _smooth_noise_2d(
+        shape: tuple[int, int], wavelength_px: float, rng,
+        octaves: int = 2, persistence: float = 0.5,
+    ) -> NDArray[np.float32]:
+    """Band-limited fractal noise over shape, roughly unit standard deviation.
+
+    A coarse random grid at spacing wavelength_px is upsampled bilinearly and
+    summed with a finer octave, so values change slowly over a few cells.
+    """
+    from scipy.ndimage import zoom
+
+    h, w = shape
+    out = np.zeros((h, w), np.float32)
+    total = 0.0
+    amp = 1.0
+    cell = max(2.0, float(wavelength_px))
+    for octave in range(max(1, octaves)):
+        c = max(2.0, cell / (2 ** octave))
+        gh = max(2, int(round(h / c)) + 2)
+        gw = max(2, int(round(w / c)) + 2)
+        grid = rng.standard_normal((gh, gw)).astype(np.float32)
+        field = zoom(grid, (h / (gh - 1), w / (gw - 1)), order=1)
+        field = field[:h, :w]
+        if field.shape != (h, w):
+            padded = np.zeros((h, w), np.float32)
+            padded[:field.shape[0], :field.shape[1]] = field
+            field = padded
+        out += amp * field
+        total += amp
+        amp *= persistence
+    out /= total
+    std = float(out.std())
+    if std > 0:
+        out /= std
+    return out.astype(np.float32)
+
+
 def random_seeds(
         mask: ds.BooleanMaskMap, num_points: int, rng_seed: int | None = None,
         density=None, density_strength: float = 1.0,
@@ -902,10 +939,453 @@ def _repair_region_fragments_once(
     return reassigned
 
 
+def terrain_label_map(terrain_arr: NDArray[Any]) -> NDArray[np.int32]:
+    """Collapse a terrain RGB image to one integer label per distinct colour."""
+    if terrain_arr.ndim == 3:
+        rgb = terrain_arr[..., :3].astype(np.int32)
+        return ((rgb[..., 0] << 16) | (rgb[..., 1] << 8) | rgb[..., 2]).astype(np.int32)
+    return terrain_arr.astype(np.int32)
+
+
+def _terrain_name_lookup(color_to_name: dict[str, ds.ColorTuple]) -> dict[int, str]:
+    lookup: dict[int, str] = {}
+    for name, (r, g, b) in color_to_name.items():
+        lookup[(int(r) << 16) | (int(g) << 8) | int(b)] = name
+    return lookup
+
+
+def terrain_cost_image(
+        terrain_arr: NDArray[Any],
+        color_to_name: dict[str, ds.ColorTuple],
+        terrain_costs: dict[str, float],
+        feature_line_cost: float = 0.0,
+    ) -> NDArray[np.uint8] | None:
+    """Per-pixel cost of growing a region over the terrain (0..255).
+
+    Two ingredients: the terrain type the pixel belongs to (mountains are
+    expensive to cross, plains are free), and the boundaries between terrain
+    types themselves (expensive, so borders settle on the landscape instead of
+    cutting across it).
+    """
+    if terrain_arr is None:
+        return None
+
+    label = terrain_label_map(terrain_arr)
+    lookup = _terrain_name_lookup(color_to_name)
+    if not lookup:
+        return None
+
+    values = np.fromiter(lookup.keys(), dtype=np.int32)
+    names = list(lookup.values())
+    costs = np.array([terrain_costs.get(n, 0.0) for n in names], dtype=np.float32)
+
+    # Map every pixel to its type cost via searchsorted over sorted keys.
+    order = np.argsort(values)
+    values = values[order]
+    costs = costs[order]
+    flat = label.ravel()
+    pos = np.searchsorted(values, flat)
+    np.clip(pos, 0, len(values) - 1, out=pos)
+    matched = values[pos] == flat
+    cost = np.where(matched, costs[pos], 0.0).astype(np.float32).reshape(label.shape)
+
+    if feature_line_cost > 0:
+        edge = np.zeros(label.shape, dtype=bool)
+        edge[:, :-1] |= label[:, :-1] != label[:, 1:]
+        edge[:-1, :] |= label[:-1, :] != label[1:, :]
+        if edge.any():
+            from scipy.ndimage import binary_dilation
+            cost += feature_line_cost * binary_dilation(edge, iterations=1)
+
+    dither = config.TERRAIN_GROWTH_DITHER
+    if dither > 0:
+        # Seeded so a fixed PROJECT_SEED still reproduces the same map.
+        seed = config.JAGGED_SEED if config.JAGGED_SEED is not None else _derive_seed(0)
+        cost += np.random.default_rng(seed).integers(0, dither + 1, cost.shape)
+
+    return np.clip(cost, 0, 255).astype(np.uint8)
+
+
+_DIJKSTRA_NEIGHBOURS = (
+    (-1, 0), (1, 0), (0, -1), (0, 1),
+    (-1, -1), (-1, 1), (1, -1), (1, 1),
+)
+
+
+def _dijkstra_labels(
+        sub_mask: NDArray[np.bool_], sub_cost: NDArray[Any],
+        markers: NDArray[np.int32],
+        seed_bias: NDArray[Any] | None = None,
+    ) -> NDArray[np.int32]:
+    """Multi-source Dijkstra growth over a cost field, 8-connected.
+
+    Returns labels 1..k for the pixels a seed reached and 0 for the rest, the
+    same contract as the watershed label array it replaces.
+
+    The distance is the sum of the costs paid on the way, so a region pays for
+    every expensive pixel it swallows and borders settle on the expensive
+    landscape. A watershed floods by grey-level gradient and resolves equal
+    paths along grid directions, which is where the long axis-aligned runs came
+    from; here the graph is 8-connected and equal paths are broken by a fixed
+    per-pixel wobble instead.
+
+    The shortest paths are found by scipy's C Dijkstra over a sparse graph of
+    the mask pixels, with `min_only` so only the nearest seed per pixel is
+    kept (no n-by-k distance matrix).
+    """
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import dijkstra
+
+    h, w = sub_mask.shape
+    labels = np.zeros((h, w), np.int32)
+
+    mask_flat = sub_mask.ravel()
+    pixel_nodes = np.flatnonzero(mask_flat)
+    if pixel_nodes.size == 0:
+        return labels
+    markers_flat = markers.ravel()
+    seed_pixels = np.flatnonzero(markers_flat > 0)
+    if seed_pixels.size == 0:
+        return labels
+
+    # One graph node per mask pixel of this window.
+    node_of_pixel = np.full(mask_flat.size, -1, np.int64)
+    node_of_pixel[pixel_nodes] = np.arange(pixel_nodes.size, dtype=np.int64)
+    n = pixel_nodes.size
+
+    cost = sub_cost.astype(np.float32).ravel()[pixel_nodes]
+    # 1 per pixel on plain ground, up to 1 + cost/scale on expensive terrain.
+    step = 1.0 + cost / float(config.GEODESIC_COST_SCALE)
+    # A fixed pseudo-random wobble of a few percent: without it every flat
+    # plateau breaks its ties the same way and draws straight orthogonal
+    # borders again.
+    wobble = ((pixel_nodes * 2654435761) % 1024) / 1024.0
+    step = (step * (1.0 + 0.05 * wobble)).astype(np.float64)
+    diagonal = step * 1.4142135623730951
+
+    # Edges for the 8 offsets. Both directions carry the cost of the pixel
+    # being entered, so an edge u->v weighs step[v].
+    rows, cols, weights = [], [], []
+    for dy, dx in _DIJKSTRA_NEIGHBOURS:
+        y0, y1 = max(0, -dy), min(h, h - dy)
+        x0, x1 = max(0, -dx), min(w, w - dx)
+        here = sub_mask[y0:y1, x0:x1]
+        there = sub_mask[y0 + dy:y1 + dy, x0 + dx:x1 + dx]
+        both = here & there
+        if not both.any():
+            continue
+        ys, xs = np.nonzero(both)
+        ys += y0
+        xs += x0
+        u = node_of_pixel[ys * w + xs]
+        v = node_of_pixel[(ys + dy) * w + (xs + dx)]
+        weight = diagonal if dy and dx else step
+        rows.append(u); cols.append(v); weights.append(weight[v])
+        rows.append(v); cols.append(u); weights.append(weight[u])
+
+    if not rows:
+        # One-pixel component window: no edges at all, a seed only owns its
+        # own pixel.
+        flat = np.zeros(mask_flat.size, np.int32)
+        flat[seed_pixels] = markers_flat[seed_pixels].astype(np.int32)
+        return flat.reshape(h, w)
+
+    seed_nodes = node_of_pixel[seed_pixels]
+    seed_labels = markers_flat[seed_pixels].astype(np.int32)
+    seed_label = np.zeros(n, np.int32)
+    seed_label[seed_nodes] = seed_labels
+
+    if seed_bias is not None:
+        b = np.asarray(seed_bias, dtype=np.float64)[seed_labels.astype(np.intp) - 1]
+        b = b - b.min()
+        if b.max() > 0:
+            # Per-seed head start: a super source reaches seed i at cost b_i, so
+            # the frontier between two seeds moves by (b_j - b_i) / 2 and one
+            # seed's cell grows while the other's shrinks. Nearest seed = root
+            # of the predecessor chain from the super source.
+            super_node = n
+            rows_all = np.concatenate([np.concatenate(rows), np.full(len(seed_nodes), super_node)])
+            cols_all = np.concatenate([np.concatenate(cols), seed_nodes])
+            weights_all = np.concatenate([np.concatenate(weights), b])
+            graph = csr_matrix((weights_all, (rows_all, cols_all)), shape=(n + 1, n + 1))
+            dist, pred = dijkstra(
+                graph, directed=True, indices=super_node, return_predecessors=True,
+            )
+            root = np.full(n + 1, -1, np.int64)
+            root[seed_nodes] = np.arange(len(seed_nodes))
+            pending = np.flatnonzero(root[:n] < 0)
+            pred_work = pred.astype(np.int64).copy()
+            while pending.size:
+                p = pred_work[pending]
+                ok = p >= 0
+                pending, p = pending[ok], p[ok]
+                if pending.size == 0:
+                    break
+                done = root[p] >= 0
+                root[pending[done]] = root[p[done]]
+                pending = pending[~done]
+                pred_work[pending] = pred_work[p[~done]]
+            nearest_root = root[:n]
+            node_label = np.where(
+                nearest_root >= 0,
+                seed_labels[np.clip(nearest_root, 0, len(seed_labels) - 1)],
+                0,
+            )
+            flat = np.zeros(mask_flat.size, np.int32)
+            flat[pixel_nodes] = node_label
+            return flat.reshape(h, w)
+
+    graph = csr_matrix(
+        (np.concatenate(weights), (np.concatenate(rows), np.concatenate(cols))),
+        shape=(n, n),
+    )
+    _, _, nearest = dijkstra(
+        graph, directed=True, indices=seed_nodes, min_only=True, return_predecessors=True,
+    )
+
+    # nearest[i] is the node of the closest seed, -9999 where none can reach.
+    node_label = np.where(nearest >= 0, seed_label[np.maximum(nearest, 0)], 0)
+
+    flat = np.zeros(mask_flat.size, np.int32)
+    flat[pixel_nodes] = node_label
+    labels = flat.reshape(h, w)
+    return labels
+
+
+def assign_regions_geodesic(
+        mask: ds.BooleanMaskMap, seeds: list[ds.IntCoordinate], start_index: int,
+        cost: NDArray[np.uint8] | None,
+        progress_controller: ProgressController,
+        amplitude_factor: float = 0.0,
+        jagged_style: str = config.JAGGED_STYLE_DEFAULT,
+        rng_seed: int | None = None,
+        domain_warp: float = 0.0,
+        size_variation: float = 0.0,
+    ) -> ds.RegionPixelMap:
+    """Grow regions over a cost field instead of assigning the nearest seed.
+    domain_warp and size_variation come from the project's shape style
+    (config.SHAPE_STYLE_PRESETS).
+
+    Each seed floods at equal speed, but expensive pixels (mountains, terrain
+    boundaries) slow the flood down, so regions meet along the landscape rather
+    than on a straight line of equal distance. The flood is a multi-source
+    Dijkstra (summed cost, 8-connected) per connected component of the mask, so
+    regions can still never cross a map boundary line.
+    """
+    h, w = mask.shape
+    pmap: ds.RegionPixelMap = np.full((h, w), -1, np.int32)
+    if not seeds or not mask.any():
+        return pmap
+
+    if cost is None:
+        cost = np.zeros((h, w), np.uint8)
+
+    label_phase = progress_controller.add_phase(step_weight=4)
+    grow_phase = progress_controller.add_phase(step_weight=60)
+    fill_phase = progress_controller.add_phase(step_weight=50)
+
+    rng = np.random.default_rng(rng_seed)
+
+    with progress_controller.execute_phase(label_phase):
+        work_mask = mask
+        work_cost = cost
+        orig_seeds = np.array(seeds, dtype=np.float32)
+        work_seeds = orig_seeds
+        warp_dx = warp_dy = None
+        if domain_warp > 0:
+            spacing = float(_avg_seed_spacing(orig_seeds)) or 10.0
+            cell = config.DOMAIN_WARP_WAVELENGTH * spacing
+            amp = domain_warp * spacing
+            warp_dx = amp * _smooth_noise_2d(mask.shape, cell, rng)
+            warp_dy = amp * _smooth_noise_2d(mask.shape, cell, rng)
+            yy, xx = np.indices(mask.shape)
+            # Forward map is W(x) = x + disp(x). The warped grid at u shows the
+            # original pixel x with W(x) = u, so find x by fixed-point iteration
+            # x <- u - disp(x) (two rounds are plenty for a smooth field).
+            src_y = yy.astype(np.float32)
+            src_x = xx.astype(np.float32)
+            for _ in range(2):
+                si_y = np.clip(np.rint(src_y).astype(np.intp), 0, h - 1)
+                si_x = np.clip(np.rint(src_x).astype(np.intp), 0, w - 1)
+                src_y = yy - warp_dy[si_y, si_x]
+                src_x = xx - warp_dx[si_y, si_x]
+            src_yi = np.clip(np.rint(src_y).astype(np.intp), 0, h - 1)
+            src_xi = np.clip(np.rint(src_x).astype(np.intp), 0, w - 1)
+            work_mask = np.ascontiguousarray(mask[src_yi, src_xi])
+            work_cost = np.ascontiguousarray(cost[src_yi, src_xi])
+            sy0 = np.clip(orig_seeds[:, 1].astype(np.intp), 0, h - 1)
+            sx0 = np.clip(orig_seeds[:, 0].astype(np.intp), 0, w - 1)
+            wy = np.clip(orig_seeds[:, 1] + warp_dy[sy0, sx0], 0, h - 1)
+            wx = np.clip(orig_seeds[:, 0] + warp_dx[sy0, sx0], 0, w - 1)
+            work_seeds = np.stack([wx, wy], axis=1).astype(np.float32)
+            # A seed pushed into the sea by the warp snaps back to the nearest
+            # land pixel instead of being dropped.
+            syi = np.clip(np.rint(work_seeds[:, 1]).astype(np.intp), 0, h - 1)
+            sxi = np.clip(np.rint(work_seeds[:, 0]).astype(np.intp), 0, w - 1)
+            outside = ~work_mask[syi, sxi]
+            if outside.any() and work_mask.any():
+                _, (ny_s, nx_s) = distance_transform_edt(~work_mask, return_indices=True)
+                work_seeds[outside, 1] = ny_s[syi[outside], sxi[outside]]
+                work_seeds[outside, 0] = nx_s[syi[outside], sxi[outside]]
+        labeled, n_components = ndlabel(work_mask)
+
+    def _grow(grow_progress):
+        out_map = np.full((h, w), -1, np.int32)
+        comp_iter = range(1, n_components + 1)
+        if True:
+            for comp_id in grow_progress.track_iteration(comp_iter):
+                comp_mask = labeled == comp_id
+                ys, xs = np.nonzero(comp_mask)
+                if ys.size == 0:
+                    continue
+                y0, y1 = int(ys.min()), int(ys.max()) + 1
+                x0, x1 = int(xs.min()), int(xs.max()) + 1
+                sub_mask = comp_mask[y0:y1, x0:x1]
+                sub_cost = work_cost[y0:y1, x0:x1]
+
+                inside = ((work_seeds[:, 0] >= x0) & (work_seeds[:, 0] < x1)
+                          & (work_seeds[:, 1] >= y0) & (work_seeds[:, 1] < y1))
+                if not inside.any():
+                    continue
+                local_seeds = work_seeds[inside]
+                global_indices = np.flatnonzero(inside).astype(np.int32)
+
+                markers = np.zeros(sub_mask.shape, np.int32)
+                sx = np.clip((local_seeds[:, 0] - x0).astype(int), 0, sub_mask.shape[1] - 1)
+                sy = np.clip((local_seeds[:, 1] - y0).astype(int), 0, sub_mask.shape[0] - 1)
+                markers[sy, sx] = np.arange(1, len(local_seeds) + 1, dtype=np.int32)
+                # Seeds that landed on a non-mask pixel cannot grow; drop them.
+                markers[~sub_mask] = 0
+
+                seed_bias = None
+                if size_variation > 0:
+                    local_spacing = float(_avg_seed_spacing(local_seeds)) or 1.0
+                    seed_bias = (size_variation * local_spacing
+                                 * rng.standard_normal(len(local_seeds))).astype(np.float32)
+
+                labels = _dijkstra_labels(sub_mask, sub_cost, markers, seed_bias)
+
+                grown = (labels > 0) & sub_mask
+                if grown.any():
+                    values = global_indices[labels[grown] - 1] + start_index
+                    window = out_map[y0:y1, x0:x1]
+                    window[grown] = values
+        return out_map
+
+    with progress_controller.execute_phase(grow_phase) as grow_progress:
+        work_pmap = _grow(grow_progress)
+
+    with progress_controller.execute_phase(fill_phase):
+        # Seeds that could not reach their own pixels (a seed on an isolated
+        # pixel of the window, for example) leave a hole; fill it from the
+        # nearest grown pixel so no pixel is lost.
+        unassigned = work_mask & (work_pmap < 0)
+        if unassigned.any() and (work_pmap >= 0).any():
+            _, (ny, nx) = distance_transform_edt(work_pmap < 0, return_indices=True)
+            work_pmap[unassigned] = work_pmap[ny[unassigned], nx[unassigned]]
+
+    if warp_dx is not None:
+        # Sample the warped result back at the original coordinates.
+        yy, xx = np.indices(mask.shape)
+        dst_y = np.clip(np.rint(yy + warp_dy).astype(np.intp), 0, h - 1)
+        dst_x = np.clip(np.rint(xx + warp_dx).astype(np.intp), 0, w - 1)
+        sampled = work_pmap[dst_y, dst_x]
+        pmap = np.full((h, w), -1, np.int32)
+        keep = mask & (sampled >= 0)
+        pmap[keep] = sampled[keep]
+        missing = mask & (pmap < 0)
+        if missing.any() and (pmap >= 0).any():
+            _, (ny, nx) = distance_transform_edt(pmap < 0, return_indices=True)
+            pmap[missing] = pmap[ny[missing], nx[missing]]
+    else:
+        pmap = work_pmap
+
+    if config.GEODESIC_SMOOTH_PASSES > 0:
+        pmap = _majority_smooth_labels(pmap, mask, config.GEODESIC_SMOOTH_PASSES)
+
+    # The cost field makes the shapes follow the landscape but leaves the edges
+    # analytically smooth. Resample the label map through a small fractal warp to
+    # get the hand-drawn raggedness back without losing the layout.
+    if amplitude_factor > 0 and jagged_style == config.JAGGED_STYLE_SINGLE_OCTAVE:
+        # Classic style: the same mild single-octave jitter the voronoi path
+        # uses, sampled through the label map.
+        jitter_x, jitter_y = _build_jitter_maps(
+            amplitude_factor, pmap.shape[0], pmap.shape[1], np.array(seeds, dtype=np.float32),
+        )
+        if jitter_x is not None:
+            ys, xs = np.nonzero(mask)
+            sx = np.clip(np.rint(xs + jitter_x[ys, xs]).astype(np.int64), 0, pmap.shape[1] - 1)
+            sy = np.clip(np.rint(ys + jitter_y[ys, xs]).astype(np.int64), 0, pmap.shape[0] - 1)
+            sampled = pmap[sy, sx]
+            jittered = pmap.copy()
+            keep = sampled >= 0
+            jittered[ys[keep], xs[keep]] = sampled[keep]
+            pmap = jittered
+
+    elif amplitude_factor > 0:
+        window = _content_window(mask)
+        if window is not None:
+            from_y, from_x = window[0], window[2]
+            bbox = (window[1] - from_y, window[3] - from_x)
+            rng = np.random.default_rng(
+                config.JAGGED_SEED if config.JAGGED_SEED is not None else _derive_seed(0)
+            )
+            spacing = _avg_seed_spacing(np.array(seeds, dtype=np.float32))
+            ragged = _JaggedWarp(bbox, spacing, min(amplitude_factor, 0.22), rng)
+            if not ragged.empty:
+                ys, xs = np.nonzero(mask)
+                local = (ys - from_y, xs - from_x)
+                sx = np.clip(np.rint(xs + ragged.dx[local]).astype(np.int64), 0, pmap.shape[1] - 1)
+                sy = np.clip(np.rint(ys + ragged.dy[local]).astype(np.int64), 0, pmap.shape[0] - 1)
+                sampled = pmap[sy, sx]
+                jittered = pmap.copy()
+                keep = sampled >= 0
+                jittered[ys[keep], xs[keep]] = sampled[keep]
+                pmap = jittered
+
+    return pmap
+
+
+def _majority_smooth_labels(
+        pmap: ds.RegionPixelMap, mask: ds.BooleanMaskMap, passes: int = 1,
+    ) -> ds.RegionPixelMap:
+    """Round the staircase corners a flood fill leaves behind.
+
+    A 4-connected flood grows on a city-block metric, so its borders come out as
+    long axis-aligned runs. A majority filter over the label map turns those
+    corners into curves while keeping the shapes the cost field produced.
+    """
+    if passes <= 0:
+        return pmap
+    h, w = pmap.shape
+    for _ in range(passes):
+        padded = np.pad(pmap, 1, mode="edge")
+        best = pmap.copy()
+        best_count = np.zeros(pmap.shape, np.uint8)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                candidate = padded[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
+                count = np.zeros(pmap.shape, np.uint8)
+                for ey in (-1, 0, 1):
+                    for ex in (-1, 0, 1):
+                        count += (padded[1 + ey:1 + ey + h, 1 + ex:1 + ex + w] == candidate)
+                better = count > best_count
+                best = np.where(better, candidate, best)
+                best_count = np.where(better, count, best_count)
+        smoothed = np.where(mask, best, pmap)
+        # Never let smoothing punch a hole where a region used to be.
+        holes = smoothed < 0
+        smoothed[holes] = pmap[holes]
+        pmap = smoothed
+    return pmap
+
+
 def assign_regions(
         mask: ds.BooleanMaskMap, seeds: list[ds.IntCoordinate], start_index: int,
         progress_controller: ProgressController, amplitude_factor=0.0,
         jagged_style: str = config.JAGGED_STYLE_DEFAULT,
+        rng_seed: int | None = None,
+        domain_warp: float = 0.0,
     ) -> ds.RegionPixelMap:
     """
     Assign each pixel in mask to the nearest seed, respecting boundaries.
@@ -945,6 +1425,17 @@ def assign_regions(
 
         seeds_arr: ds.JitterSeedsArray = np.array(seeds, dtype=np.float32)
 
+        # Low-frequency warp of the query coordinates: the Voronoi skeleton
+        # itself bends, so cells stretch and vary instead of forming hexagons.
+        domain_dx = domain_dy = None
+        if domain_warp > 0:
+            domain_rng = np.random.default_rng(rng_seed)
+            spacing = float(_avg_seed_spacing(seeds_arr)) or 10.0
+            cell = config.DOMAIN_WARP_WAVELENGTH * spacing
+            amp = domain_warp * spacing
+            domain_dx = amp * _smooth_noise_2d((h, w), cell, domain_rng)
+            domain_dy = amp * _smooth_noise_2d((h, w), cell, domain_rng)
+
         warp = None
         jitter_x = jitter_y = None
         origin_yx = (0, 0)
@@ -978,6 +1469,11 @@ def assign_regions(
                 query_xy = warp.warp(coords_xy, coords_yx, origin_yx)
             elif jitter_x is not None:
                 query_xy = _jitter_coords(coords_xy, coords_yx, jitter_x, jitter_y)
+            if domain_dx is not None:
+                query_xy = query_xy + np.column_stack([
+                    domain_dx[coords_yx[:, 0], coords_yx[:, 1]],
+                    domain_dy[coords_yx[:, 0], coords_yx[:, 1]],
+                ])
             tree = cKDTree(seeds_arr)
             _, labels = tree.query(query_xy, k=1)
             pmap[coords_yx[:, 0], coords_yx[:, 1]] = labels + start_index
@@ -1004,6 +1500,11 @@ def assign_regions(
                     query_xy = warp.warp(coords_xy, coords_yx, origin_yx)
                 elif jitter_x is not None:
                     query_xy = _jitter_coords(coords_xy, coords_yx, jitter_x, jitter_y)
+                if domain_dx is not None:
+                    query_xy = query_xy + np.column_stack([
+                        domain_dx[coords_yx[:, 0], coords_yx[:, 1]],
+                        domain_dy[coords_yx[:, 0], coords_yx[:, 1]],
+                    ])
 
                 local_seeds = seeds_arr[seed_indices]
                 tree = cKDTree(local_seeds)
@@ -1227,9 +1728,13 @@ def combine_maps(
             out[sea_mask] = sea_color
 
         if metadata:
-            color_lut = np.zeros((len(metadata), 3), np.uint8)
-
-            for index, d in enumerate(metadata):
+            # A seed can end up with no pixels at all (a warp can squeeze a
+            # cell to nothing), so metadata is not a compact 0..n-1 list; index
+            # the colour table by the region's own pmap index.
+            indices = [getattr(d, "_pmap_index", i) for i, d in enumerate(metadata)]
+            needed = int(max(int(combined.max()) + 1, max(indices) + 1))
+            color_lut = np.zeros((needed, 3), np.uint8)
+            for index, d in zip(indices, metadata):
                 color_lut[index] = (d.R, d.G, d.B)
 
             valid = combined >= 0
@@ -1324,6 +1829,9 @@ def create_region_map(
         seed_salt: int = 0,
         join_mask: ds.BooleanMaskMap | None = None,
         min_component_seed_px: int = 1,
+        terrain_cost: NDArray[np.uint8] | None = None,
+        shape_style: str = config.SHAPE_STYLE_DEFAULT,
+        region_growth: str = config.REGION_GROWTH_DEFAULT,
     ) -> tuple[ds.RegionPixelMap, list[ds.RegionMetadata], int]:
     """
     Unified region map creator for both provinces and territories.
@@ -1349,6 +1857,10 @@ def create_region_map(
 
     if progress_controller is None:
         progress_controller = NULL_PROGRESS
+
+    shape_preset = config.SHAPE_STYLE_PRESETS.get(
+        shape_style, config.SHAPE_STYLE_PRESETS[config.SHAPE_STYLE_DEFAULT]
+    )
 
     sampling_phase = progress_controller.add_phase(step_weight=36)
     lloyd_phase = progress_controller.add_phase(step_weight=round(118 * (config.LLOYD_ITERATIONS / 4)))
@@ -1377,6 +1889,8 @@ def create_region_map(
             density = density[y0:y1, x0:x1]
         if join_mask is not None:
             join_mask = join_mask[y0:y1, x0:x1]
+        if terrain_cost is not None:
+            terrain_cost = terrain_cost[y0:y1, x0:x1]
 
         # One seed per region map, so a fixed PROJECT_SEED reproduces the map
         # while different territories still get different layouts.
@@ -1408,10 +1922,21 @@ def create_region_map(
         )
 
     with progress_controller.execute_phase(assign_phase) as assign_progress:
-        pmap = assign_regions(
-            fill_mask, seeds, start_index, assign_progress,
-            amplitude_factor=amplitude_factor, jagged_style=jagged_style,
-        )
+        if region_growth == config.REGION_GROWTH_GEODESIC and terrain_cost is not None:
+            pmap = assign_regions_geodesic(
+                fill_mask, seeds, start_index, terrain_cost, assign_progress,
+                amplitude_factor=amplitude_factor, jagged_style=jagged_style,
+                rng_seed=seed,
+                domain_warp=shape_preset["domain_warp"],
+                size_variation=shape_preset["size_variation"],
+            )
+        else:
+            pmap = assign_regions(
+                fill_mask, seeds, start_index, assign_progress,
+                amplitude_factor=amplitude_factor, jagged_style=jagged_style,
+                rng_seed=seed,
+                domain_warp=shape_preset["domain_warp"],
+            )
 
     with progress_controller.execute_phase(borders_phase) as borders_progress:
         assign_phase = borders_progress.add_phase(step_weight=900)

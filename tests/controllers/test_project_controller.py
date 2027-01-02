@@ -26,6 +26,10 @@ def _changed_value(value):
     if isinstance(value, str) and value in config.JAGGED_STYLE_LABELS:
         # enumerated setting: switch to the other valid value
         return next(style for style in config.JAGGED_STYLE_LABELS if style != value)
+    if isinstance(value, str) and value in config.SHAPE_STYLE_LABELS:
+        return next(style for style in config.SHAPE_STYLE_LABELS if style != value)
+    if isinstance(value, str) and value in config.REGION_GROWTH_LABELS:
+        return next(mode for mode in config.REGION_GROWTH_LABELS if mode != value)
     if isinstance(value, str):
         return f"{value} updated"
     if isinstance(value, list):

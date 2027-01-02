@@ -14,8 +14,9 @@ from scipy.ndimage import label as ndlabel
 from opengs_maptool.controllers.progress_controller import NULL_PROGRESS, ProgressController
 from opengs_maptool.logic.numb_gen import NumberSeries
 from opengs_maptool.logic.utils import (
-    clear_used_colors, color_from_id, create_region_map, merge_small_islands, merge_small_regions,
-    province_adjacency, region_windows, repair_region_fragments,
+    clear_used_colors, color_from_id, create_region_map, merge_small_islands,
+    merge_small_regions, province_adjacency, region_windows,
+    repair_region_fragments, terrain_cost_image,
 )
 import opengs_maptool.logic.datastructure as ds
 from opengs_maptool.simple_types import TabName
@@ -53,6 +54,22 @@ def generate_province_map(
         territory_data: list[ds.RegionMetadata] = project.territory_data
         masks: ds.Masks = project.cached_masks
         density_arr: NDArray[Any] = np.array(project.density_image)
+
+        terrain_arr = (
+            np.array(project.terrain_image) if project.terrain_image is not None else None
+        )
+        terrain_cost = None
+        if project.region_growth == config.REGION_GROWTH_GEODESIC and terrain_arr is not None:
+            terrain_colors = {
+                **project.land_terrains, **project.naval_terrains, **project.lake_terrains,
+            }
+            shape_preset = config.SHAPE_STYLE_PRESETS.get(
+                project.shape_style, config.SHAPE_STYLE_PRESETS[config.SHAPE_STYLE_DEFAULT]
+            )
+            terrain_cost = terrain_cost_image(
+                terrain_arr, terrain_colors, config.TERRAIN_GROWTH_COST,
+                shape_preset["feature_line_cost"],
+            )
 
         density_strength = project.province_density_strength / 10.0
         exclude_ocean_density = project.province_exclude_ocean
@@ -240,6 +257,9 @@ def generate_province_map(
                 jagged_style=project.jagged_style,
                 seed_salt=terr._pmap_index + 1,
                 join_mask=terr_mask,
+                terrain_cost=terrain_cost[y0:y1, x0:x1] if terrain_cost is not None else None,
+                shape_style=project.shape_style,
+                region_growth=project.region_growth,
             )
 
             # Tag each province with its parent territory, and move the centroids

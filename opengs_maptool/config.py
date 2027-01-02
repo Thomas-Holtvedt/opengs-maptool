@@ -91,6 +91,78 @@ JAGGED_STYLE_LABELS = {
 # Classic style: noise cell size as a fraction of the average seed spacing.
 JAGGED_SINGLE_OCTAVE_CELL_DIVISOR = 4.0
 
+# Region growth mode:
+#   "voronoi"  - classic nearest-seed growth (borders get their look from the
+#                border style)
+#   "geodesic" - cost-field growth: province borders follow the terrain
+#                (Dijkstra over the terrain cost image, see TERRAIN_GROWTH_COST)
+REGION_GROWTH_GEODESIC = "geodesic"
+REGION_GROWTH_VORONOI = "voronoi"
+REGION_GROWTH_DEFAULT = REGION_GROWTH_VORONOI
+REGION_GROWTH_LABELS = {
+    REGION_GROWTH_GEODESIC: "Geodesic (follow terrain)",
+    REGION_GROWTH_VORONOI: "Classic (nearest seed)",
+}
+
+# Cost of growing a province into a pixel of each terrain type (geodesic mode).
+# Higher = the border avoids that terrain. Missing types cost 0.
+TERRAIN_GROWTH_COST: dict[str, float] = {
+    "mountain": 60.0,
+    "hills": 25.0,
+    "marsh": 25.0,
+    "jungle": 12.0,
+    "forest": 8.0,
+    "desert": 15.0,
+    "urban": 0.0,
+    "plains": 0.0,
+    "deep_ocean": 0.0,
+    "shallow_sea": 0.0,
+    "fjords": 0.0,
+    "lakes": 0.0,
+}
+# Extra cost for sitting on a boundary between two terrain types, so borders
+# run along the landscape instead of cutting across it.
+FEATURE_LINE_COST = 140.0
+# Random 0..N cost added per pixel: flat cost plateaus make the flood break ties
+# along grid directions (straight orthogonal borders).
+TERRAIN_GROWTH_DITHER = 3
+# Traversal cost of a pixel is 1 + terrain cost / scale, so a mountain pixel
+# (cost 60) costs 2.5x a plain one with scale 40.
+GEODESIC_COST_SCALE = 40.0
+# Majority filter passes that round the staircase corners the flood leaves.
+GEODESIC_SMOOTH_PASSES = 2
+
+# Shape style of generated regions.
+#   "even"   - uniform cell sizes and convex cells (the classic engine)
+#   "varied" - organic, unequal shapes: the seed space is warped at a low
+#              frequency (cells stretch and bend), each seed gets a growth bias
+#              so province sizes spread out, and terrain feature lines cost
+#              more so borders still settle on the landscape.
+SHAPE_STYLE_EVEN = "even"
+SHAPE_STYLE_VARIED = "varied"
+SHAPE_STYLE_DEFAULT = SHAPE_STYLE_EVEN
+SHAPE_STYLE_LABELS = {
+    SHAPE_STYLE_EVEN: "Even",
+    SHAPE_STYLE_VARIED: "Varied",
+}
+# domain_warp: amplitude of the seed-space warp, in average seed spacings
+# size_variation: std of the per-seed growth bias, in average seed spacings
+# feature_line_cost: growth cost of a terrain-type boundary pixel (geodesic)
+SHAPE_STYLE_PRESETS = {
+    SHAPE_STYLE_EVEN: {
+        "domain_warp": 0.0,
+        "size_variation": 0.0,
+        "feature_line_cost": FEATURE_LINE_COST,
+    },
+    SHAPE_STYLE_VARIED: {
+        "domain_warp": 0.4,
+        "size_variation": 0.8,
+        "feature_line_cost": 220.0,
+    },
+}
+# Wavelength of the domain warp noise, in average seed spacings.
+DOMAIN_WARP_WAVELENGTH = 3.0
+
 JAGGED_DETAIL = 1.1             # spectral falloff: higher = smoother, softer borders
 JAGGED_VARIATION = 0.6          # 0 = every border wobbles alike, 1 = strong variety
 JAGGED_MIN_WAVELENGTH = 2.0     # px, finest feature the field may produce
